@@ -1,6 +1,5 @@
 #include "ps2/input/Ps2Ds4Usb.h"
 #include "ps2/system/Ps2IrxLoader.h"
-#include "core/Log.h"
 
 #include <kernel.h>
 #include <sifrpc.h>
@@ -23,7 +22,6 @@ bool ensureBound()
     if (!g_irx_loaded) {
         int id = Ps2IrxLoader::load("irx/ds34usb.irx", "host:ds34usb.irx");
         if (id < 0) {
-            MC_LOG_INFO("input", "[PS2] ds34usb.irx no encontrado (id=%d)\n", id);
             return false;
         }
         g_irx_loaded = true;
@@ -35,7 +33,6 @@ bool ensureBound()
             return false;
         }
         g_rpc_bound = true;
-        MC_LOG_INFO("input", "[PS2] ds34usb RPC conectado\n");
     }
 
     return true;
