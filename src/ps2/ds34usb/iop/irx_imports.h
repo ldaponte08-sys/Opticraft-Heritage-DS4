@@ -5,6 +5,7 @@
 #include <loadcore.h>
 #include <sifcmd.h>
 #include <sifman.h>
+#include <stdio.h>
 #include <sysclib.h>
 #include <thbase.h>
 #include <thsemap.h>
