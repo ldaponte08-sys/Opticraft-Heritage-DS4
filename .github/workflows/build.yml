@@ -1,0 +1,1071 @@
+name: Build
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+on:
+  # Branches are covered by pull_request below; restricting push to main
+  # avoids running every job twice (push + PR) for the same commit.
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  # ── PlayStation 2 ─────────────────────────────────────────────────────
+  build-ps2:
+    timeout-minutes: 45
+    name: PlayStation 2
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Install build tools
+        run: sudo apt update && sudo apt install -y ninja-build ccache
+
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ccache
+          key: ccache-ps2-${{ github.run_id }}
+          restore-keys: |
+            ccache-ps2-
+
+      - name: Configure ccache
+        run: ccache --max-size=2G && ccache --set-config=compression=true
+
+      - name: Prepare ps2dev directory permissions
+        run: |
+          sudo mkdir -p /usr/local/ps2dev
+          sudo chown -R $USER:$USER /usr/local/ps2dev
+
+      - name: Cache ps2dev toolchain
+        id: cache-ps2dev
+        uses: actions/cache@v6
+        with:
+          path: /usr/local/ps2dev
+          key: cache-ps2dev-2026-05-17
+
+      - name: Install ps2dev toolchain
+        if: steps.cache-ps2dev.outputs.cache-hit != 'true'
+        run: |
+          sudo mkdir -p /usr/local/ps2dev
+          curl -fSL -o /tmp/ps2dev.tar.gz \
+            https://github.com/ps2dev/ps2dev/releases/download/latest/ps2dev-ubuntu-latest.tar.gz
+          sudo tar -xf /tmp/ps2dev.tar.gz --strip-components 1 -C /usr/local/ps2dev
+          rm -f /tmp/ps2dev.tar.gz
+
+      - name: Set environment
+        run: |
+          echo "PS2DEV=/usr/local/ps2dev" >> "$GITHUB_ENV"
+          echo "PS2SDK=/usr/local/ps2dev/ps2sdk" >> "$GITHUB_ENV"
+          echo "/usr/local/ps2dev/ee/bin" >> "$GITHUB_PATH"
+          echo "/usr/local/ps2dev/ps2sdk/bin" >> "$GITHUB_PATH"
+          echo "/usr/local/ps2dev/bin" >> "$GITHUB_PATH"
+          echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
+
+      - name: Configure
+        run: >
+          cmake -B build/ps2-release -G Ninja
+          -DCMAKE_TOOLCHAIN_FILE=cmake/ps2_toolchain.cmake
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_MAKE_PROGRAM=ninja
+          -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
+          -DPLATFORM=PS2
+          -DPS2_ENABLE_SOUND=ON
+          -DPS2_ENABLE_PERSPECTIVE_TEXTURES=ON
+          -DPS2_RENDER_STATS=OFF
+          -DPS2_ENABLE_VU1_TERRAIN=ON
+          -DMC_LOG_LEVEL=0
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build/ps2-release --parallel
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp bin/ps2/usb/MCBETA/OptiCraft.elf dist/OptiCraft-ps2.elf
+          tar -C dist -czf OptiCraft-ps2.tar.gz OptiCraft-ps2.elf
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: opticraft-ps2
+          path: OptiCraft-ps2.tar.gz
+          if-no-files-found: error
+
+      - name: ccache stats
+        if: always()
+        run: ccache --show-stats
+
+  # ── Nintendo Wii ──────────────────────────────────────────────────────
+  build-wii:
+    timeout-minutes: 45
+    name: Nintendo Wii
+    runs-on: ubuntu-26.04
+    container:
+      image: devkitpro/devkitppc:20260503
+    steps:
+      - name: Install build dependencies
+        run: apt update && apt install -y git cmake ninja-build ccache
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Mark workspace safe
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ccache
+          key: ccache-wii-${{ github.run_id }}
+          restore-keys: |
+            ccache-wii-
+
+      - name: Configure ccache
+        run: ccache --max-size=2G && ccache --set-config=compression=true
+
+      - name: Configure
+        run: >
+          cmake -B build/wii-release -G Ninja
+          -DCMAKE_TOOLCHAIN_FILE=cmake/wii_toolchain.cmake
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_MAKE_PROGRAM=ninja
+          -DPLATFORM=WII
+          -DWII_BRINGUP=OFF
+          -DWII_ENABLE_SOUND=ON
+          -DWII_ENABLE_NETWORK=ON
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      # No CXX_FLAGS injection: wii_toolchain.cmake's CMAKE_CXX_FLAGS_INIT
+      # already carries the full MACHDEP set (-DHW_RVL -mrvl -mcpu=750 -meabi
+      # -mhard-float), and cmake/wii.cmake now adds -I src/net/minecraft/src
+      # itself, the way 3ds.cmake and ps2.cmake always have. The old inline
+      # copy of both duplicated every token on every compile line, and hid
+      # that a fresh local `build wii.bat game` did not work without it.
+
+      - name: Build
+        run: cmake --build build/wii-release --parallel
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp bin/wii/OptiCraft.elf dist/OptiCraft-wii.elf
+          [ -f bin/wii/sd/apps/OptiCraft/boot.dol ] && \
+            cp bin/wii/sd/apps/OptiCraft/boot.dol dist/ || true
+          tar -C dist -czf OptiCraft-wii.tar.gz .
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: opticraft-wii
+          path: OptiCraft-wii.tar.gz
+          if-no-files-found: error
+
+      - name: ccache stats
+        if: always()
+        run: ccache --show-stats
+
+  # ── Nintendo 3DS ──────────────────────────────────────────────────────
+  build-3ds:
+    timeout-minutes: 45
+    name: Nintendo 3DS
+    runs-on: ubuntu-26.04
+    container:
+      image: devkitpro/devkitarm:20260610
+    steps:
+      # 3ds-curl (+3ds-mbedtls, +3ds-zlib portlibs): the QR downloader
+      # (src/3ds/qr) links libcurl because the system ssl:C tops out at
+      # TLS 1.1, which modern hosts (Google Drive, Cloudflare CDNs) no
+      # longer accept. cmake/3ds.cmake FATAL_ERRORs without these.
+      # Debian-based devkitPro images expose their pacman fork as
+      # dkp-pacman -- plain `pacman` is the Arch name only and is NOT on
+      # PATH here (2026-10-02: `pacman: not found`).
+      - name: Install build dependencies
+        run: |
+          apt update && apt install -y git cmake ninja-build ccache pkg-config unzip curl
+
+      - name: Cache devkitPro 3ds portlibs (3ds-curl)
+        id: cache-dkp-3ds-curl
+        uses: actions/cache@v6
+        with:
+          # dkp-pacman lives under /opt/devkitpro inside the container:
+          #   portlibs/3ds                 -> the .a/.h files themselves
+          #   pacman/var/lib/pacman/local  -> the "installed packages" DB,
+          #                                  which is what --needed consults
+          path: |
+            /opt/devkitpro/portlibs/3ds
+            /opt/devkitpro/pacman/var/lib/pacman/local
+          # Manual bump: raise this whenever you change the image tag or
+          # want to force a fresh 3ds-curl download (no hash-based key,
+          # because pacman resolves the package against devkitPro mirrors).
+          key: dkp-3ds-curl-2026-10-09
+
+      - name: Install 3ds-curl portlib
+        if: steps.cache-dkp-3ds-curl.outputs.cache-hit != 'true'
+        run: |
+          # Debian-based devkitPro images expose their pacman fork as
+          # dkp-pacman -- plain `pacman` is the Arch name only and is NOT
+          # on PATH here (2026-10-02: `pacman: not found`). --needed keeps
+          # the step a no-op if a future image bakes the portlibs in.
+          DKP_PACMAN="$(command -v dkp-pacman || command -v pacman || true)"
+          if [ -z "$DKP_PACMAN" ]; then
+            echo "::error::the devkitpro/devkitarm image ships neither dkp-pacman nor pacman"
+            exit 1
+          fi
+          "$DKP_PACMAN" -Sy --noconfirm --needed 3ds-curl
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Mark workspace safe
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: ~/.ccache
+          key: ccache-3ds-${{ github.run_id }}
+          restore-keys: |
+            ccache-3ds-
+
+      - name: Configure ccache
+        run: ccache --max-size=2G && ccache --set-config=compression=true
+
+      # Full game build: all 16 platform backends (RenderAPI_CTR_3DS & co) have
+      # landed, so the configure-time FATAL_ERROR guard now protects the real
+      # link instead of only the toolchain smoke test. 3DS_BRINGUP would bypass
+      # backend selection entirely and compile only src/3ds/tools/DsBringup.
+      # cmake/3ds.cmake adds -I src/net/minecraft/src itself (ps2.cmake and
+      # wii.cmake do the same), so this job needs no CXX_FLAGS injection,
+      # and it builds the vendored zlib itself rather than needing a portlib.
+      - name: Configure
+        run: >
+          cmake -B build/3ds-release -G Ninja
+          -DCMAKE_TOOLCHAIN_FILE=cmake/3ds_toolchain.cmake
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_MAKE_PROGRAM=ninja
+          -DPLATFORM=3DS
+          -D3DS_BRINGUP=OFF
+          -D3DS_ENABLE_SOUND=ON
+          -D3DS_ENABLE_NETWORK=ON
+          -DMC_LOG_LEVEL=0
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build/3ds-release --parallel
+
+      # makerom is the only tool a .cia needs, and it does not ship with
+      # devkitPro (3dstools provides 3dsxtool/smdhtool only), so it is fetched
+      # from Project_CTR's releases. Deliberately NOT continue-on-error: a
+      # missing makerom fails the job instead of silently shipping a tarball
+      # with no .cia. A title that cannot be installed is not a finished 3DS
+      # build, so the Package step below invokes it unconditionally -- the same
+      # thing `build 3ds.bat` does locally.
+      - name: Fetch CIA packaging tools
+        run: |
+          set -eux
+          # makerom is pinned to v0.18.3, NOT the latest: this job runs inside
+          # the devkitpro/devkitarm container (Debian 12 bookworm base, glibc
+          # 2.36) and the v0.19.0 ubuntu_x86_64 binary is linked against
+          # GLIBC_2.38, which that container does not provide -- the
+          # ubuntu-26.04 runner image is irrelevant, the steps execute
+          # against the container's libc (v0.18.3 needs at most GLIBC_2.14).
+          # The tool version is NOT
+          # the variable that decides whether the .cia launches on real
+          # hardware -- both v0.18.3 and v0.19.0 were verified on an Old 2DS
+          # (2026-09-28) under this repo's packaging posture (fully
+          # test-signed, real title version, -exefslogo, banner); what the
+          # previously-failing build lacked was that posture, not a
+          # different makerom. If this pin is ever lifted, check the
+          # container's glibc against the release binary first.
+          MAKEROM_VER=0.18.3
+          curl -fsSL -o /tmp/makerom.zip \
+            "https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v${MAKEROM_VER}/makerom-v${MAKEROM_VER}-ubuntu_x86_64.zip"
+          ( cd /tmp && unzip -qo makerom.zip && cp makerom /usr/local/bin/makerom \
+              && chmod +x /usr/local/bin/makerom )
+          makerom -help >/dev/null 2>&1 || true
+          echo "makerom ready"
+
+      - name: Package
+        # The .elf is the proof of compile+link and always ships. The
+        # .3dsx/.smdh come from the 3dsxtool/smdhtool post-build step, which
+        # degrades to a configure WARNING if those tools are absent from the
+        # image (same tolerance the Wii job applies to boot.dol). The .cia is
+        # the installable form of the same build and is REQUIRED: packaged
+        # unconditionally below, and a plain `cp` of it so a missing file fails
+        # the step.
+        run: |
+          set -eux
+          mkdir -p dist
+          cp bin/3ds/OptiCraft.elf dist/OptiCraft-3ds.elf
+          [ -f bin/3ds/OptiCraft.3dsx ] && cp bin/3ds/OptiCraft.3dsx dist/ || true
+          [ -f bin/3ds/OptiCraft.smdh ] && cp bin/3ds/OptiCraft.smdh dist/ || true
+
+          # The same command `build 3ds.bat` runs locally, over the same
+          # checked-in manifest: ELF -> .cia through makerom, with no helper
+          # script in between and no CXI conversion step (makerom writes the
+          # exheader from the .rsf and lays out the code section from the .elf
+          # itself). -target t marks it an application and signs everything
+          # with the test keys (no -ignoresign -- that flag let failures
+          # through), -icon re-supplies the .smdh cmake built so the HOME-menu
+          # title/publisher/cover match the .3dsx, and -exefslogo + the checked
+          # -in resources/3ds_banner.bnr + the title version complete the
+          # launch-tested posture (verified on a real Old 2DS 2026-09-28; the
+          # previous v0.19.0/-ignoresign/no-version/no-banner build refused to
+          # launch on hardware while loading fine in emulators). No RomFS: the
+          # assets live on the SD card (sdmc:/opticraft/), not in the CIA, so
+          # they stay editable without reinstalling.
+          makerom -v -f cia -o bin/3ds/OptiCraft.cia -target t -exefslogo \
+            -rsf resources/3ds_cia.rsf \
+            -elf bin/3ds/OptiCraft.elf \
+            -icon bin/3ds/OptiCraft.smdh \
+            -banner resources/3ds_banner.bnr \
+            -major 1 -minor 0 -micro 0
+
+          test -f bin/3ds/OptiCraft.cia
+          cp bin/3ds/OptiCraft.cia dist/
+          tar -C dist -czf OptiCraft-3ds.tar.gz .
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: opticraft-3ds
+          path: OptiCraft-3ds.tar.gz
+          if-no-files-found: error
+
+      - name: ccache stats
+        if: always()
+        run: ccache --show-stats
+
+  # ── Windows x64 GCC (MinGW) ──────────────────────────────────────────
+  build-windows-x64-gcc:
+    timeout-minutes: 45
+    name: Windows x64 GCC
+    runs-on: windows-2025
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Install ccache
+        run: choco install ccache -y
+        shell: pwsh
+
+      - name: Configure ccache dir
+        run: echo "CCACHE_DIR=${{ github.workspace }}\.ccache" >> $env:GITHUB_ENV
+        shell: pwsh
+
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: ${{ github.workspace }}\.ccache
+          key: ccache-windows-${{ github.run_id }}
+          restore-keys: |
+            ccache-windows-
+
+      - name: Configure
+        run: >
+          cmake -B build/gcc-release -G Ninja
+          -DCMAKE_C_COMPILER=gcc
+          -DCMAKE_CXX_COMPILER=g++
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_MAKE_PROGRAM=ninja
+          -DMC_LOG_LEVEL=2
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build/gcc-release --parallel
+
+      - name: Package
+        run: |
+          mkdir dist
+          cp bin/Release/OptiCraft.exe dist/OptiCraft-windows-x64-gcc.exe
+          tar -C dist -czf OptiCraft-windows-x64-gcc.tar.gz OptiCraft-windows-x64-gcc.exe
+        shell: bash
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: opticraft-windows-x64-gcc
+          path: OptiCraft-windows-x64-gcc.tar.gz
+          if-no-files-found: error
+
+      - name: ccache stats
+        if: always()
+        run: ccache --show-stats || echo "ccache not available"
+        shell: bash
+
+  # ── Windows GCC variants: x86_64 micro-architecture levels ──────────
+  # Same steps as Windows x64 GCC (MinGW gcc from the image's PATH, which
+  # ships GCC 15.x and thus knows x86-64-v3/znver3/znver4); only -march
+  # differs, applied to both C and C++ flags. -march only selects code
+  # generation, so these binaries are produced on the generic x64 runner --
+  # the build host does not need that CPU, the resulting binary does.
+  build-windows-gcc-variants:
+    timeout-minutes: 45
+    name: ${{ matrix.name }}
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x86_64-v3 GCC
+            suffix: x86_64-v3
+            march: '-march=x86-64-v3'
+          - name: Windows Zen 4 GCC
+            suffix: zen4
+            march: '-march=znver4'
+          - name: Windows Zen 3 GCC
+            suffix: zen3
+            march: '-march=znver3'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Install ccache
+        run: choco install ccache -y
+        shell: pwsh
+
+      - name: Configure ccache dir
+        run: echo "CCACHE_DIR=${{ github.workspace }}\.ccache" >> $env:GITHUB_ENV
+        shell: pwsh
+
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: ${{ github.workspace }}\.ccache
+          key: ccache-windows-${{ matrix.suffix }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-windows-${{ matrix.suffix }}-
+
+      - name: Configure
+        run: >
+          cmake -B build/gcc-release -G Ninja
+          -DCMAKE_C_COMPILER=gcc
+          -DCMAKE_CXX_COMPILER=g++
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_MAKE_PROGRAM=ninja
+          -DMC_LOG_LEVEL=2
+          "-DCMAKE_C_FLAGS=${{ matrix.march }}"
+          "-DCMAKE_CXX_FLAGS=${{ matrix.march }}"
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build/gcc-release --parallel
+
+      - name: Package
+        run: |
+          mkdir dist
+          cp bin/Release/OptiCraft.exe dist/OptiCraft-windows-${{ matrix.suffix }}-gcc.exe
+          tar -C dist -czf OptiCraft-windows-${{ matrix.suffix }}-gcc.tar.gz OptiCraft-windows-${{ matrix.suffix }}-gcc.exe
+        shell: bash
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: opticraft-windows-${{ matrix.suffix }}-gcc
+          path: OptiCraft-windows-${{ matrix.suffix }}-gcc.tar.gz
+          if-no-files-found: error
+
+      - name: ccache stats
+        if: always()
+        run: ccache --show-stats || echo "ccache not available"
+        shell: bash
+
+  # ── Windows 32-bit GCC / Legacy GCC (MinGW32 via MSYS2) ──────────────
+  # The image's gcc is x86_64 and not multilib, so -m32 cannot produce
+  # 32-bit binaries. MINGW32's i686 gcc is natively 32-bit; on it the
+  # presets' -m32 flag is a no-op. The presets' hardcoded VS Community
+  # ninja path does not exist on the runner (Enterprise edition), so
+  # CMAKE_MAKE_PROGRAM is overridden with MSYS2's ninja.
+  build-windows-x86-gcc:
+    timeout-minutes: 45
+    name: ${{ matrix.name }}
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x86 GCC
+            preset: gcc32-release
+            exe: OptiCraft-windows-x86-gcc.exe
+            artifact: opticraft-windows-x86-gcc
+            cache-msys2: true
+          - name: Windows x86 Legacy GCC
+            preset: gcc32-legacy-release
+            exe: OptiCraft-windows-x86-gcc-legacy.exe
+            artifact: opticraft-windows-x86-gcc-legacy
+            cache-msys2: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Setup MSYS2 (MinGW32 toolchain)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW32
+          path-type: minimal
+          update: true
+          suppress-deprecation-warnings: msystem-mingw32
+          cache: ${{ matrix.cache-msys2 }}
+          install: >-
+            mingw-w64-i686-gcc
+            mingw-w64-i686-cmake
+            mingw-w64-i686-ninja
+
+      - name: Configure
+        shell: msys2 {0}
+        run: |
+          cmake --preset ${{ matrix.preset }} \
+            -DCMAKE_MAKE_PROGRAM=ninja \
+            "-DCMAKE_CXX_FLAGS=-m32 -msse2 -mfpmath=sse"
+
+      - name: Build
+        shell: msys2 {0}
+        run: cmake --build --preset ${{ matrix.preset }} --parallel
+
+      - name: Package
+        run: |
+          mkdir dist
+          cp bin/Release/OptiCraft.exe "dist/${{ matrix.exe }}"
+          tar -C dist -czf "${{ matrix.exe }}.tar.gz" "${{ matrix.exe }}"
+        shell: bash
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.exe }}.tar.gz
+          if-no-files-found: error
+
+  # ── Windows ARM64 GCC (MinGW-w64 via MSYS2 CLANGARM64) ──────────────
+  # No prebuilt GCC targets Windows ARM64 (the upstream aarch64-w64-mingw32
+  # GCC port ships no binaries and its C++ EH/TLS support is still
+  # incomplete), so the MinGW-w64/UCRT toolchain with clang in the gcc role
+  # is used -- the arrangement MSYS2 itself recommends for the windows-11-arm
+  # runner. Same shape as the Windows x86 MSYS2 job; -static mirrors the
+  # link flags the CMakeLists GNU branch adds, keeping the .exe standalone
+  # (static libc++/winpthread instead of runtime DLLs).
+  build-windows-arm64-gcc:
+    timeout-minutes: 45
+    name: Windows ARM64 GCC
+    runs-on: windows-11-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Setup MSYS2 (CLANGARM64 toolchain)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANGARM64
+          path-type: minimal
+          update: true
+          install: >-
+            mingw-w64-clang-aarch64-clang
+            mingw-w64-clang-aarch64-libc++
+            mingw-w64-clang-aarch64-cmake
+            mingw-w64-clang-aarch64-ninja
+
+      - name: Configure
+        shell: msys2 {0}
+        run: |
+          cmake -B build/gcc-release -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_MAKE_PROGRAM=ninja \
+            -DMC_LOG_LEVEL=2 \
+            -DCMAKE_EXE_LINKER_FLAGS=-static
+
+      - name: Build
+        shell: msys2 {0}
+        run: cmake --build build/gcc-release --parallel
+
+      - name: Package
+        shell: msys2 {0}
+        run: |
+          mkdir -p dist
+          cp bin/Release/OptiCraft.exe dist/OptiCraft-windows-arm64-gcc.exe
+          tar -C dist -czf OptiCraft-windows-arm64-gcc.tar.gz OptiCraft-windows-arm64-gcc.exe
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: opticraft-windows-arm64-gcc
+          path: OptiCraft-windows-arm64-gcc.tar.gz
+          if-no-files-found: error
+
+  # ── Windows x64 MSVC ─────────────────────────────────────────────────
+  build-windows-x64-msvc:
+    timeout-minutes: 45
+    name: Windows x64 MSVC
+    runs-on: windows-2025-vs2026
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Configure
+        run: cmake -B build/msvc-release -G "Visual Studio 18 2026" -A x64 -DMC_LOG_LEVEL=2
+
+      - name: Build
+        run: cmake --build build/msvc-release --config Release --parallel
+
+      - name: Package
+        run: |
+          mkdir dist
+          cp bin/Release/OptiCraft.exe dist/OptiCraft-windows-x64-msvc.exe
+          tar -C dist -czf OptiCraft-windows-x64-msvc.tar.gz OptiCraft-windows-x64-msvc.exe
+        shell: bash
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: opticraft-windows-x64-msvc
+          path: OptiCraft-windows-x64-msvc.tar.gz
+          if-no-files-found: error
+
+  # ── Linux x64 GCC ────────────────────────────────────────────────────
+  build-linux-x64-gcc:
+    timeout-minutes: 45
+    name: Linux x64 GCC
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Install build tools
+        run: |
+          sudo apt update
+          sudo apt install -y ninja-build ccache \
+            libgl-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libxinerama-dev libxss-dev libxtst-dev libasound2-dev
+
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ccache
+          key: ccache-linux-x64-${{ github.run_id }}
+          restore-keys: |
+            ccache-linux-x64-
+
+      - name: Configure ccache
+        run: ccache --max-size=2G && ccache --set-config=compression=true
+
+      # GLFW builds X11-only: its Wayland path hard-requires wayland-scanner
+      # + libxkbcommon-dev, which the runner image does not guarantee, and
+      # XWayland hosts the X11 build on Wayland desktops anyway.
+      - name: Configure
+        run: >
+          cmake -B build/gcc-release -G Ninja
+          -DCMAKE_C_COMPILER=gcc
+          -DCMAKE_CXX_COMPILER=g++
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_MAKE_PROGRAM=ninja
+          -DMC_LOG_LEVEL=2
+          -DGLFW_BUILD_WAYLAND=OFF
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build/gcc-release --parallel
+
+      - name: Package
+        run: |
+          mkdir dist
+          cp bin/Release/OptiCraft dist/OptiCraft-linux-x64-gcc
+          tar -C dist -czf OptiCraft-linux-x64-gcc.tar.gz OptiCraft-linux-x64-gcc
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: opticraft-linux-x64-gcc
+          path: OptiCraft-linux-x64-gcc.tar.gz
+          if-no-files-found: error
+
+      - name: ccache stats
+        if: always()
+        run: ccache --show-stats
+
+  # ── Linux GCC variants: native ARM64 + x86_64 micro-arch levels ─────
+  # Same steps as Linux x64 GCC; only the runner and the -march level
+  # differ. -march only selects code generation, so the Zen/x86_64-v3
+  # binaries are produced on the generic x64 runner -- the build host does
+  # not need that CPU, the resulting binary does. The ARM64 entry runs the
+  # identical steps natively on ubuntu-26.04-arm (arm64 joined
+  # archive.ubuntu.com in 26.04, so the stock sources work unchanged).
+  build-linux-gcc-variants:
+    timeout-minutes: 45
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux ARM64 GCC
+            runner: ubuntu-26.04-arm
+            suffix: arm64
+            march: ''
+          - name: Linux x86_64-v3 GCC
+            runner: ubuntu-26.04
+            suffix: x86_64-v3
+            march: '-march=x86-64-v3'
+          - name: Linux Zen 4 GCC
+            runner: ubuntu-26.04
+            suffix: zen4
+            march: '-march=znver4'
+          - name: Linux Zen 3 GCC
+            runner: ubuntu-26.04
+            suffix: zen3
+            march: '-march=znver3'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Install build tools
+        run: |
+          sudo apt update
+          sudo apt install -y ninja-build ccache \
+            libgl-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libxinerama-dev libxss-dev libxtst-dev libasound2-dev
+
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ccache
+          key: ccache-linux-${{ matrix.suffix }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-linux-${{ matrix.suffix }}-
+
+      - name: Configure ccache
+        run: ccache --max-size=2G && ccache --set-config=compression=true
+
+      # GLFW builds X11-only (same reasoning as the Linux x64 job).
+      - name: Configure
+        run: >
+          cmake -B build/gcc-release -G Ninja
+          -DCMAKE_C_COMPILER=gcc
+          -DCMAKE_CXX_COMPILER=g++
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_MAKE_PROGRAM=ninja
+          -DMC_LOG_LEVEL=2
+          "-DCMAKE_C_FLAGS=${{ matrix.march }}"
+          "-DCMAKE_CXX_FLAGS=${{ matrix.march }}"
+          -DGLFW_BUILD_WAYLAND=OFF
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build/gcc-release --parallel
+
+      - name: Package
+        run: |
+          mkdir dist
+          cp bin/Release/OptiCraft dist/OptiCraft-linux-${{ matrix.suffix }}-gcc
+          tar -C dist -czf OptiCraft-linux-${{ matrix.suffix }}-gcc.tar.gz OptiCraft-linux-${{ matrix.suffix }}-gcc
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: opticraft-linux-${{ matrix.suffix }}-gcc
+          path: OptiCraft-linux-${{ matrix.suffix }}-gcc.tar.gz
+          if-no-files-found: error
+
+      - name: ccache stats
+        if: always()
+        run: ccache --show-stats
+
+  # ── Linux 32-bit GCC ─────────────────────────────────────────────────
+  # -m32 build (mirrors the gcc32-* presets). SDL video/audio backends that
+  # would pick up the host's amd64 dev libraries are disabled explicitly so
+  # nothing 64-bit sneaks into a 32-bit link; OpenGL is forced to the legacy
+  # (non-GLVND) path so OpenGL::GL resolves to the i386 libGL.so.1 from
+  # libgl1:i386 instead of the amd64 libOpenGL/libGLX GLVND libraries.
+  # 32-bit desktop build with X11 video (multiarch i386 packages).
+  build-linux-x86-gcc:
+    timeout-minutes: 45
+    name: Linux x86 GCC
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Install build tools (multilib + i386 X11/GL)
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt update
+          sudo apt install -y gcc-multilib g++-multilib ninja-build ccache \
+            libgl-dev libgl1:i386 \
+            libx11-dev:i386 libxext-dev:i386 libxrandr-dev:i386 \
+            libxcursor-dev:i386 libxi-dev:i386 libxinerama-dev:i386 \
+            libxss-dev:i386 libxtst-dev:i386 libasound2-dev:i386
+
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ccache
+          key: ccache-linux-x86-${{ github.run_id }}
+          restore-keys: |
+            ccache-linux-x86-
+
+      - name: Configure ccache
+        run: ccache --max-size=2G && ccache --set-config=compression=true
+
+      - name: Configure
+        run: >
+          cmake -B build/gcc32-release -G Ninja
+          -DCMAKE_C_COMPILER=gcc
+          -DCMAKE_CXX_COMPILER=g++
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_MAKE_PROGRAM=ninja
+          -DMC_LOG_LEVEL=2
+          -DCMAKE_C_FLAGS="-m32 -msse2 -mfpmath=sse"
+          "-DCMAKE_CXX_FLAGS=-m32 -msse2 -mfpmath=sse"
+          -DCMAKE_EXE_LINKER_FLAGS=-m32
+          -DCMAKE_SHARED_LINKER_FLAGS=-m32
+          -DCMAKE_MODULE_LINKER_FLAGS=-m32
+          -DOpenGL_GL_PREFERENCE=LEGACY
+          -DOPENGL_gl_LIBRARY=/usr/lib/i386-linux-gnu/libGL.so.1
+          -DSDL_VIDEO_DRIVER_WAYLAND=OFF
+          -DGLFW_BUILD_WAYLAND=OFF
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build/gcc32-release --parallel
+
+      - name: Package
+        run: |
+          mkdir dist
+          cp bin/Release/OptiCraft dist/OptiCraft-linux-x86-gcc
+          tar -C dist -czf OptiCraft-linux-x86-gcc.tar.gz OptiCraft-linux-x86-gcc
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: opticraft-linux-x86-gcc
+          path: OptiCraft-linux-x86-gcc.tar.gz
+          if-no-files-found: error
+
+      - name: ccache stats
+        if: always()
+        run: ccache --show-stats
+
+  # 32-bit ARM desktop build with X11 video + audio (cross armhf packages).
+  # Mirrors the Linux x86 job: cross arm-linux-gnueabihf toolchain with X11
+  # and audio backends enabled via armhf multiarch packages from ports.ubuntu.com.
+  # The ports source includes -updates and -security to keep libc6:armhf in
+  # sync with the runner's amd64 libc6 (libc6:armhf Breaks libc6 if versions
+  # differ). GLFW builds X11-only (Wayland off -- no armhf wayland-scanner).
+  build-linux-armv7-gcc:
+    timeout-minutes: 45
+    name: Linux ARMv7 GCC
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Enable armhf multiarch (ports) + install build tools
+        run: |
+          sudo dpkg --add-architecture armhf
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ] && \
+             ! grep -q '^Architectures:' /etc/apt/sources.list.d/ubuntu.sources; then
+            sudo awk '/^Types: deb/ { print; print "Architectures: amd64 i386"; next } { print }' \
+              /etc/apt/sources.list.d/ubuntu.sources > /tmp/ubuntu.sources
+            sudo mv /tmp/ubuntu.sources /etc/apt/sources.list.d/ubuntu.sources
+          fi
+          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          printf '%s\n' \
+            'Types: deb' \
+            'URIs: http://ports.ubuntu.com/ubuntu-ports' \
+            "Suites: $codename $codename-updates $codename-security" \
+            'Components: main universe' \
+            'Architectures: armhf' \
+            'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' \
+            | sudo tee /etc/apt/sources.list.d/armhf-ports.sources
+          sudo apt update
+          sudo apt install -y --allow-downgrades crossbuild-essential-armhf ninja-build ccache \
+            libgl-dev libgl1:armhf \
+            libx11-dev:armhf libxext-dev:armhf libxrandr-dev:armhf \
+            libxcursor-dev:armhf libxi-dev:armhf libxinerama-dev:armhf \
+            libxss-dev:armhf libxtst-dev:armhf \
+            libasound2-dev:armhf libpulse-dev:armhf
+
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ccache
+          key: ccache-linux-armv7-${{ github.run_id }}
+          restore-keys: |
+            ccache-linux-armv7-
+
+      - name: Configure ccache
+        run: ccache --max-size=2G && ccache --set-config=compression=true
+
+      - name: Configure
+        run: >
+          cmake -B build/armv7-release -G Ninja
+          -DCMAKE_SYSTEM_NAME=Linux
+          -DCMAKE_SYSTEM_PROCESSOR=arm
+          -DCMAKE_C_COMPILER=arm-linux-gnueabihf-gcc
+          -DCMAKE_CXX_COMPILER=arm-linux-gnueabihf-g++
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_MAKE_PROGRAM=ninja
+          -DMC_LOG_LEVEL=2
+          -DOpenGL_GL_PREFERENCE=LEGACY
+          -DOPENGL_gl_LIBRARY=/usr/lib/arm-linux-gnueabihf/libGL.so.1
+          -DSDL_VIDEO_DRIVER_WAYLAND=OFF
+          -DGLFW_BUILD_WAYLAND=OFF
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build/armv7-release --parallel
+
+      - name: Package
+        run: |
+          mkdir dist
+          cp bin/Release/OptiCraft dist/OptiCraft-linux-armv7-gcc
+          tar -C dist -czf OptiCraft-linux-armv7-gcc.tar.gz OptiCraft-linux-armv7-gcc
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: opticraft-linux-armv7-gcc
+          path: OptiCraft-linux-armv7-gcc.tar.gz
+          if-no-files-found: error
+
+      - name: ccache stats
+        if: always()
+        run: ccache --show-stats
+
+  # ── macOS ARM64 / x64 (AppleClang) ───────────────────────────────────
+  # Two native jobs instead of one cross-compile: the desktop configure
+  # already accepts Apple (CMakeLists' elseif(UNIX) branch keeps the
+  # src/pc/linux POSIX implementations and drops only src/pc/win32), and
+  # building on each runner's own CPU exercises both slices of the toolchain
+  # for real. CMAKE_OSX_ARCHITECTURES is still passed so the artifact cannot
+  # silently change arch if a runner label is ever remapped.
+  #
+  # CMAKE_OSX_DEPLOYMENT_TARGET pins the minimum OS: without it the binaries
+  # record the runner's SDK as their floor and only launch on this year's
+  # macOS. std::filesystem (Main.cpp) needs 10.15, and arm64 starts at 11.0.
+  #
+  # No apt-style GL/X11/ALSA packages: the Xcode SDK already ships the Cocoa
+  # and OpenGL frameworks SDL3 (gamepad) / glad use (glad dlopens
+  # OpenGL.framework).
+  build-macos:
+    timeout-minutes: 45
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS ARM64 Clang
+            runner: macos-26
+            suffix: arm64
+            arch: arm64
+            target: '11.0'
+          - name: macOS x64 Clang
+            runner: macos-26-intel
+            suffix: x64
+            arch: x86_64
+            target: '10.15'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Install build tools
+        # ninja is not preinstalled on the macOS runner images (the Linux jobs
+        # get it from apt, the Windows images ship it); brew is on PATH and
+        # re-installing an already-present formula is a no-op.
+        run: brew install ninja ccache
+
+      - name: Configure ccache dir
+        # Force the same path as the cache step below instead of relying on
+        # this ccache build's macOS default (which may be ~/Library/Caches).
+        run: echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
+
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ccache
+          key: ccache-macos-${{ matrix.suffix }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-macos-${{ matrix.suffix }}-
+
+      - name: Configure ccache
+        run: ccache --max-size=2G && ccache --set-config=compression=true
+
+      - name: Configure
+        run: >
+          cmake -B build/clang-release -G Ninja
+          -DCMAKE_C_COMPILER=clang
+          -DCMAKE_CXX_COMPILER=clang++
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_MAKE_PROGRAM=ninja
+          -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }}
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=${{ matrix.target }}
+          -DMC_LOG_LEVEL=2
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        # -k 0: this is a first-ever port, and ninja's default is to stop at
+        # the first failed TU, which would cost one CI run per compile error
+        # across ~1470 objects. Keep going so one run reports every one.
+        run: cmake --build build/clang-release --parallel -- -k 0
+
+      - name: Package
+        run: |
+          mkdir dist
+          cp bin/Release/OptiCraft dist/OptiCraft-macos-${{ matrix.suffix }}-clang
+          tar -C dist -czf OptiCraft-macos-${{ matrix.suffix }}-clang.tar.gz OptiCraft-macos-${{ matrix.suffix }}-clang
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: opticraft-macos-${{ matrix.suffix }}-clang
+          path: OptiCraft-macos-${{ matrix.suffix }}-clang.tar.gz
+          if-no-files-found: error
+
+      - name: ccache stats
+        if: always()
+        run: ccache --show-stats
