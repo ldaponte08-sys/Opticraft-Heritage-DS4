@@ -5,6 +5,7 @@
 #ifdef PS2_PLATFORM
 #include <kernel.h>
 #include <libpad.h>
+#include <cstdint>
 #include <cstring>
 
 namespace {
@@ -28,6 +29,18 @@ struct PortState {
 
 static PortState g_ports[2];
 
+static float normalizeAxis(uint8_t raw, uint8_t center)
+{
+    int delta = (int)raw - (int)center;
+    if (delta >= -12 && delta <= 12) {
+        return 0.0f;
+    }
+    float v = (delta > 0) ? ((float)(delta - 12) / 115.0f) : ((float)(delta + 12) / 116.0f);
+    if (v > 1.0f) v = 1.0f;
+    if (v < -1.0f) v = -1.0f;
+    return v;
+}
+
 static int waitReady(int port, int maxTries)
 {
     int state = padGetState(port, 0);
@@ -42,26 +55,7 @@ static int waitReady(int port, int maxTries)
     return (tries < maxTries) ? state : -1;
 }
 
-static void calibrate(int port, PortState &p, const padButtonStatus &b)
-{
-    if (p.calibrated) {
-        return;
-    }
-    p.calSumLX += b.ljoy_h;
-    p.calSumLY += b.ljoy_v;
-    p.calSumRX += b.rjoy_h;
-    p.calSumRY += b.rjoy_v;
-    p.calCount++;
-    if (p.calCount >= 8) {
-        p.centerLX = (uint8_t)(p.calSumLX / p.calCount);
-        p.centerLY = (uint8_t)(p.calSumLY / p.calCount);
-        p.centerRX = (uint8_t)(p.calSumRX / p.calCount);
-        p.centerRY = (uint8_t)(p.calSumRY / p.calCount);
-        p.calibrated = true;
-    }
-}
-
-static void calibrateRaw(int port, PortState &p, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry)
+static void calibrateRaw(PortState &p, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry)
 {
     if (p.calibrated) {
         return;
@@ -115,7 +109,6 @@ static void initThread(void *)
 static void pollPort(int port)
 {
     PortState &p = g_ports[port];
-    bool physConnected = false;
 
     if (p.open) {
         int state = padGetState(port, 0);
@@ -123,32 +116,33 @@ static void pollPort(int port)
             struct padButtonStatus buttons;
             int ret = padRead(port, 0, &buttons);
             if (ret != 0) {
-                physConnected = true;
-                calibrate(port, p, buttons);
-                uint32_t mask = (uint32_t)(0xFFFF ^ buttons.btns);
-                bool hasAnalog = (buttons.mode >> 4) == 0x07;
-                ps2PadUpdateSnapshot(port, true, hasAnalog, mask,
-                                     buttons.ljoy_h, buttons.ljoy_v,
-                                     buttons.rjoy_h, buttons.rjoy_v,
-                                     p.centerLX, p.centerLY, p.centerRX, p.centerRY);
+                calibrateRaw(p, buttons.ljoy_h, buttons.ljoy_v, buttons.rjoy_h, buttons.rjoy_v);
+                uint16_t mask = (uint16_t)(0xFFFF ^ buttons.btns);
+                float lx = normalizeAxis(buttons.ljoy_h, p.centerLX);
+                float ly = normalizeAxis(buttons.ljoy_v, p.centerLY);
+                float rx = normalizeAxis(buttons.rjoy_h, p.centerRX);
+                float ry = normalizeAxis(buttons.rjoy_v, p.centerRY);
+                ps2PadUpdateSnapshot(port, true, lx, ly, rx, ry, mask, 0, 0);
                 return;
             }
         }
     }
 
-    if (!physConnected && port == 0) {
-        unsigned char ds4[18];
-        if (ps2Ds4UsbPoll(0, ds4)) {
+    if (port == 0) {
+        uint8_t ds4[18];
+        if (Ps2Ds4Usb::poll(0, ds4)) {
             uint16_t rawBtns = (uint16_t)ds4[0] | ((uint16_t)ds4[1] << 8);
-            uint32_t mask = (uint32_t)(0xFFFF ^ rawBtns);
+            uint16_t mask = (uint16_t)(0xFFFF ^ rawBtns);
             uint8_t rx = ds4[2];
             uint8_t ry = ds4[3];
             uint8_t lx = ds4[4];
             uint8_t ly = ds4[5];
-            calibrateRaw(0, p, lx, ly, rx, ry);
-            ps2PadUpdateSnapshot(0, true, true, mask,
-                                 lx, ly, rx, ry,
-                                 p.centerLX, p.centerLY, p.centerRX, p.centerRY);
+            calibrateRaw(p, lx, ly, rx, ry);
+            float flx = normalizeAxis(lx, p.centerLX);
+            float fly = normalizeAxis(ly, p.centerLY);
+            float frx = normalizeAxis(rx, p.centerRX);
+            float fry = normalizeAxis(ry, p.centerRY);
+            ps2PadUpdateSnapshot(0, true, flx, fly, frx, fry, mask, 0, 0);
             return;
         }
     }
@@ -156,7 +150,7 @@ static void pollPort(int port)
     p.calibrated = false;
     p.calCount = 0;
     p.calSumLX = p.calSumLY = p.calSumRX = p.calSumRY = 0;
-    ps2PadUpdateSnapshot(port, false, false, 0, 128, 128, 128, 128, 128, 128, 128, 128);
+    ps2PadUpdateSnapshot(port, false, 0.0f, 0.0f, 0.0f, 0.0f, 0, 0, 0);
 }
 
 } // namespace
@@ -182,7 +176,7 @@ void ps2PadRuntimeInit()
     }
 
     for (int i = 0; i < 30 && !g_init_done; i++) {
-        DelayThread(10000);
+        nopdelay();
     }
 }
 

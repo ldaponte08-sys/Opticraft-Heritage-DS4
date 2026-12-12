@@ -40,7 +40,9 @@ bool ensureBound()
 
 } // namespace
 
-bool ps2Ds4UsbPoll(int port, unsigned char out18[18])
+namespace Ps2Ds4Usb {
+
+bool poll(int port, uint8_t out18[18])
 {
     if (port != 0 || out18 == nullptr) {
         return false;
@@ -75,3 +77,5 @@ bool ps2Ds4UsbPoll(int port, unsigned char out18[18])
     std::memcpy(out18, &g_rpc_buf[4], 18);
     return true;
 }
+
+} // namespace Ps2Ds4Usb

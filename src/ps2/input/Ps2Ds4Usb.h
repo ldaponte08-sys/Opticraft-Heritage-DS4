@@ -1,15 +1,7 @@
 #pragma once
 
-#ifdef PS2_PLATFORM
+#include <cstdint>
 
-#include <libpad.h>
-#include <tamtypes.h>
-
-namespace Ps2Ds4Usb
-{
-    void initialize();
-    bool isConnected(int port);
-    bool readPad(int port, padButtonStatus* outPad);
+namespace Ps2Ds4Usb {
+    bool poll(int port, uint8_t out18[18]);
 }
-
-#endif // PS2_PLATFORM
