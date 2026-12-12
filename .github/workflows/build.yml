@@ -27,6 +27,7 @@ jobs:
           git clone --depth 1 https://github.com/nothings/stb.git external/stb
           git clone --depth 1 https://github.com/nlohmann/json.git external/json
           git clone --depth 1 https://github.com/mackron/dr_libs.git external/dr_libs
+          git clone --depth 1 https://github.com/mackron/miniaudio.git external/miniaudio
 
       - name: Install build tools
         run: sudo apt update && sudo apt install -y ninja-build ccache
@@ -67,6 +68,12 @@ jobs:
           mkdir -p bin/ps2/usb/MCBETA/data/irx
           cp src/ps2/ds34usb/iop/ds34usb.irx bin/ps2/usb/MCBETA/data/irx/ds34usb.irx
 
+      - name: Move IOP sources out of EE glob before CMake
+        run: |
+          mkdir -p iop_src
+          mv src/ps2/ds34usb/iop/* iop_src/
+          rm -rf src/ps2/ds34usb
+
       - name: Configure
         run: >
           cmake -B build/ps2-release -G Ninja
@@ -88,7 +95,7 @@ jobs:
         run: |
           mkdir -p dist
           cp bin/ps2/usb/MCBETA/OptiCraft.elf dist/OptiCraft-ps2.elf
-          cp src/ps2/ds34usb/iop/ds34usb.irx dist/ds34usb.irx
+          cp iop_src/ds34usb.irx dist/ds34usb.irx
           tar -C dist -czf OptiCraft-ps2.tar.gz OptiCraft-ps2.elf ds34usb.irx
 
       - uses: actions/upload-artifact@v7
