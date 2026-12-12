@@ -22,7 +22,7 @@ jobs:
       - name: Fetch external dependencies for PS2
         run: |
           mkdir -p external
-          git clone --depth 1 --branch v3.6.2 https://github.com/Mbed-TLS/mbedtls.git external/mbedtls
+          git clone --depth 1 --recurse-submodules --shallow-submodules --branch v3.6.2 https://github.com/Mbed-TLS/mbedtls.git external/mbedtls
 
       - name: Install build tools
         run: sudo apt update && sudo apt install -y ninja-build ccache
