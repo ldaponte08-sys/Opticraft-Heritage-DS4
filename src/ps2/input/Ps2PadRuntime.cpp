@@ -1,210 +1,203 @@
-#ifdef PS2_PLATFORM
-
-#include "platform/Log.h"
-#include "ps2/input/Ps2Ds4Usb.h"
 #include "ps2/input/Ps2PadRuntime.h"
 #include "ps2/input/Ps2PadState.h"
-#include "ps2/system/Ps2Iop.h"
+#include "ps2/input/Ps2Ds4Usb.h"
 
-#include <delaythread.h>
+#ifdef PS2_PLATFORM
 #include <kernel.h>
 #include <libpad.h>
-#include <stdio.h>
-#include <tamtypes.h>
+#include <cstring>
 
 namespace {
 
-static const int CENTER_SAMPLES = 16;
+static char g_pad_buf[2][256] __attribute__((aligned(64)));
+static int g_init_done = 0;
 
 struct PortState {
-    u8 buffer[256] __attribute__((aligned(64)));
-    bool open;
-    bool analogTried;
-    u16 previousButtons;
-    bool calibrated;
-    unsigned char centerLX, centerLY, centerRX, centerRY;
-    int samples;
-    int sumLX, sumLY, sumRX, sumRY;
-    int badReads;
+    bool open = false;
+    bool calibrated = false;
+    int calCount = 0;
+    int calSumLX = 0;
+    int calSumLY = 0;
+    int calSumRX = 0;
+    int calSumRY = 0;
+    uint8_t centerLX = 128;
+    uint8_t centerLY = 128;
+    uint8_t centerRX = 128;
+    uint8_t centerRY = 128;
 };
 
-static PortState s_ports[2] = {};
-static volatile bool s_ready = false;
-static volatile bool s_initDone = false;
-static u8 s_padInitStack[8192] __attribute__((aligned(16)));
-static u8 s_initStack[8192] __attribute__((aligned(16)));
+static PortState g_ports[2];
 
-static bool axisCanCalibrate(unsigned char v) { return v >= 96 && v <= 160; }
-
-static void resetCalibration(PortState& p) {
-    p.calibrated = false;
-    p.centerLX = p.centerLY = p.centerRX = p.centerRY = 128;
-    p.samples = 0;
-    p.sumLX = p.sumLY = p.sumRX = p.sumRY = 0;
-}
-
-static void calibrate(int port, PortState& p, const padButtonStatus& pad) {
-    if (p.calibrated || !axisCanCalibrate(pad.ljoy_h) || !axisCanCalibrate(pad.ljoy_v)) return;
-    p.sumLX += pad.ljoy_h;
-    p.sumLY += pad.ljoy_v;
-    p.sumRX += axisCanCalibrate(pad.rjoy_h) ? pad.rjoy_h : 128;
-    p.sumRY += axisCanCalibrate(pad.rjoy_v) ? pad.rjoy_v : 128;
-    if (++p.samples < CENTER_SAMPLES) return;
-    p.centerLX = (unsigned char)(p.sumLX / p.samples);
-    p.centerLY = (unsigned char)(p.sumLY / p.samples);
-    p.centerRX = (unsigned char)(p.sumRX / p.samples);
-    p.centerRY = (unsigned char)(p.sumRY / p.samples);
-    p.calibrated = true;
-    MC_LOG_INFO("input", "[PS2] pad%d calibrated: L=%u,%u R=%u,%u (%d samples)
-", port,
-           (unsigned)p.centerLX, (unsigned)p.centerLY,
-           (unsigned)p.centerRX, (unsigned)p.centerRY, p.samples);
-}
-
-static float normalize(unsigned char value, unsigned char center) {
-    int c = (int)value - (int)center;
-    if (c < -127) c = -127;
-    if (c > 127) c = 127;
-    return (float)c / 127.0f;
-}
-
-
-static void waitStable(int port) {
-    for (int i = 0; i < 500; ++i) {
-        if (padGetState(port, 0) == PAD_STATE_STABLE) return;
-        DelayThread(1000);
-    }
-}
-
-static void waitRequest(int port) {
-    for (int i = 0; i < 500; ++i) {
-        int state = padGetReqState(port, 0);
-        if (state == PAD_RSTAT_COMPLETE || state == PAD_RSTAT_FAILED) return;
-        DelayThread(1000);
-    }
-}
-
-static bool openPort(int port) {
-    PortState& p = s_ports[port];
-    resetCalibration(p);
-    if (padPortOpen(port, 0, p.buffer) == 0) return false;
-    p.open = true;
-    if (port == 0) {
-        waitStable(port);
-        bool analog = false;
-        for (int attempt = 0; attempt < 30 && !analog; ++attempt) {
-            padSetMainMode(port, 0, PAD_MMODE_DUALSHOCK, PAD_MMODE_LOCK);
-            waitRequest(port);
-            waitStable(port);
-            analog = padInfoMode(port, 0, PAD_MODECURID, 0) == PAD_TYPE_DUALSHOCK;
-            if (!analog) DelayThread(50000);
+static int waitReady(int port, int maxTries)
+{
+    int state = padGetState(port, 0);
+    int tries = 0;
+    while (state != PAD_STATE_STABLE && state != PAD_STATE_FINDCTP1 && tries < maxTries) {
+        if (state == PAD_STATE_DISCONN) {
+            return -1;
         }
-        MC_LOG_ERROR("input", "[PS2] analog %s
-", analog ? "ENABLED" : "FAILED");
+        state = padGetState(port, 0);
+        tries++;
     }
+    return (tries < maxTries) ? state : -1;
+}
+
+static void calibrate(int port, PortState &p, const padButtonStatus &b)
+{
+    if (p.calibrated) {
+        return;
+    }
+    p.calSumLX += b.ljoy_h;
+    p.calSumLY += b.ljoy_v;
+    p.calSumRX += b.rjoy_h;
+    p.calSumRY += b.rjoy_v;
+    p.calCount++;
+    if (p.calCount >= 8) {
+        p.centerLX = (uint8_t)(p.calSumLX / p.calCount);
+        p.centerLY = (uint8_t)(p.calSumLY / p.calCount);
+        p.centerRX = (uint8_t)(p.calSumRX / p.calCount);
+        p.centerRY = (uint8_t)(p.calSumRY / p.calCount);
+        p.calibrated = true;
+    }
+}
+
+static void calibrateRaw(int port, PortState &p, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry)
+{
+    if (p.calibrated) {
+        return;
+    }
+    p.calSumLX += lx;
+    p.calSumLY += ly;
+    p.calSumRX += rx;
+    p.calSumRY += ry;
+    p.calCount++;
+    if (p.calCount >= 8) {
+        p.centerLX = (uint8_t)(p.calSumLX / p.calCount);
+        p.centerLY = (uint8_t)(p.calSumLY / p.calCount);
+        p.centerRX = (uint8_t)(p.calSumRX / p.calCount);
+        p.centerRY = (uint8_t)(p.calSumRY / p.calCount);
+        p.calibrated = true;
+    }
+}
+
+static bool openPort(int port)
+{
+    if (padPortOpen(port, 0, g_pad_buf[port]) == 0) {
+        return false;
+    }
+    if (port == 0) {
+        int st = waitReady(port, 50000);
+        if (st < 0) {
+            return false;
+        }
+        int modes = padInfoMode(port, 0, PAD_MODETABLE, -1);
+        for (int i = 0; i < modes; i++) {
+            if (padInfoMode(port, 0, PAD_MODETABLE, i) == PAD_TYPE_DUALSHOCK) {
+                padSetMainMode(port, 0, PAD_MMODE_DUALSHOCK, PAD_MMODE_LOCK);
+                break;
+            }
+        }
+        waitReady(port, 50000);
+    }
+    g_ports[port].open = true;
     return true;
 }
 
-static void initThread(void*) {
-    Ps2Iop::ensureRomModule(Ps2Iop::RomModule::Pad);
-    if (padInit(0) == 1 && openPort(0)) s_ready = true;
-    else MC_LOG_ERROR("input", "[PS2] pad init failed
-");
-    if (openPort(1)) MC_LOG_INFO("input", "[PS2] pad port 1 open
-");
-    s_initDone = true;
-    ExitThread();
+static void initThread(void *)
+{
+    padInit(0);
+    openPort(0);
+    openPort(1);
+    g_init_done = 1;
+    ExitDeleteThread();
 }
 
-static void disconnect(int port) {
-    PortState& p = s_ports[port];
-    p.previousButtons = 0;
-    p.analogTried = false;
-    resetCalibration(p);
-    ps2PadDisconnect(port);
-}
+static void pollPort(int port)
+{
+    PortState &p = g_ports[port];
+    bool physConnected = false;
 
-static void pollPort(int port) {
-    PortState& p = s_ports[port];
-    padButtonStatus pad = {};
-    bool validRead = false;
-
-    // 1. Intentar leer el mando físico de PS2 primero
-    if (p.open && (port != 0 || s_ready)) {
+    if (p.open) {
         int state = padGetState(port, 0);
-        if (state != PAD_STATE_DISCONN && state != PAD_STATE_ERROR) {
-            if (port == 1 && !p.analogTried && state == PAD_STATE_STABLE) {
-                padSetMainMode(port, 0, PAD_MMODE_DUALSHOCK, PAD_MMODE_LOCK);
-                p.analogTried = true;
-            }
-            if (padRead(port, 0, &pad) && pad.mode != 0 && pad.btns != 0x0000) {
-                validRead = true;
+        if (state == PAD_STATE_STABLE || state == PAD_STATE_FINDCTP1) {
+            struct padButtonStatus buttons;
+            int ret = padRead(port, 0, &buttons);
+            if (ret != 0) {
+                physConnected = true;
+                calibrate(port, p, buttons);
+                uint32_t mask = (uint32_t)(0xFFFF ^ buttons.btns);
+                bool hasAnalog = (buttons.mode >> 4) == 0x07;
+                ps2PadUpdateSnapshot(port, true, hasAnalog, mask,
+                                     buttons.ljoy_h, buttons.ljoy_v,
+                                     buttons.rjoy_h, buttons.rjoy_v,
+                                     p.centerLX, p.centerLY, p.centerRX, p.centerRY);
+                return;
             }
         }
     }
 
-    // 2. Si no hay mando físico en este puerto, intentar leer el DS4 USB réplica
-    if (!validRead) {
-        if (Ps2Ds4Usb::readPad(port, &pad) && pad.mode != 0 && pad.btns != 0x0000) {
-            validRead = true;
+    if (!physConnected && port == 0) {
+        unsigned char ds4[18];
+        if (ps2Ds4UsbPoll(0, ds4)) {
+            uint16_t rawBtns = (uint16_t)ds4[0] | ((uint16_t)ds4[1] << 8);
+            uint32_t mask = (uint32_t)(0xFFFF ^ rawBtns);
+            uint8_t rx = ds4[2];
+            uint8_t ry = ds4[3];
+            uint8_t lx = ds4[4];
+            uint8_t ly = ds4[5];
+            calibrateRaw(0, p, lx, ly, rx, ry);
+            ps2PadUpdateSnapshot(0, true, true, mask,
+                                 lx, ly, rx, ry,
+                                 p.centerLX, p.centerLY, p.centerRX, p.centerRY);
+            return;
         }
     }
 
-    if (!validRead) {
-        if (++p.badReads >= 5) { p.badReads = 0; disconnect(port); }
-        return;
-    }
-
-    p.badReads = 0;
-    calibrate(port, p, pad);
-    const u16 held = (u16)(0xFFFF ^ pad.btns);
-    const u16 pressed = held & ~p.previousButtons;
-    const u16 released = p.previousButtons & ~held;
-    p.previousButtons = held;
-    float lx = 0, ly = 0, rx = 0, ry = 0;
-    if (p.calibrated) {
-        lx = normalize(pad.ljoy_h, p.centerLX);
-        ly = normalize(pad.ljoy_v, p.centerLY);
-        rx = normalize(pad.rjoy_h, p.centerRX);
-        ry = normalize(pad.rjoy_v, p.centerRY);
-    }
-    ps2PadUpdateSnapshot(port, true, lx, ly, rx, ry, held, pressed, released);
+    p.calibrated = false;
+    p.calCount = 0;
+    p.calSumLX = p.calSumLY = p.calSumRX = p.calSumRY = 0;
+    ps2PadUpdateSnapshot(port, false, false, 0, 128, 128, 128, 128, 128, 128, 128, 128);
 }
 
 } // namespace
 
-namespace Ps2PadRuntime {
-
-void initialize() {
-    Ps2Ds4Usb::initialize();
-    ee_thread_t th = {};
-    th.func = (void*)initThread;
-    th.stack = s_initStack;
-    th.stack_size = sizeof(s_initStack);
-    th.gp_reg = &_gp;
-    th.initial_priority = 100;
-    int tid = CreateThread(&th);
-    if (tid >= 0) { StartThread(tid, NULL); MC_LOG_INFO("input", "[PS2] pad init thread %d
-", tid); }
-    else MC_LOG_ERROR("input", "[PS2] CreateThread failed: %d
-", tid);
-}
-
-bool waitUntilReady() {
-    for (int i = 0; i < 12000; ++i) {
-        if (s_initDone) return true;
-        DelayThread(1000);
+void ps2PadRuntimeInit()
+{
+    if (g_init_done) {
+        return;
     }
-    MC_LOG_INFO("input", "[PS2] pad init timeout
-");
-    return false;
+
+    static char stack[8192] __attribute__((aligned(16)));
+    ee_thread_t t;
+    std::memset(&t, 0, sizeof(t));
+    t.func = (void *)initThread;
+    t.stack = stack;
+    t.stack_size = sizeof(stack);
+    t.gp_reg = &_gp;
+    t.initial_priority = 40;
+
+    int tid = CreateThread(&t);
+    if (tid >= 0) {
+        StartThread(tid, NULL);
+    }
+
+    for (int i = 0; i < 30 && !g_init_done; i++) {
+        DelayThread(10000);
+    }
 }
 
-void poll() {
+void ps2PadRuntimePoll()
+{
+    if (!g_init_done) {
+        return;
+    }
     pollPort(0);
     pollPort(1);
 }
 
-} // namespace Ps2PadRuntime
+#else
+
+void ps2PadRuntimeInit() {}
+void ps2PadRuntimePoll() {}
 
 #endif
