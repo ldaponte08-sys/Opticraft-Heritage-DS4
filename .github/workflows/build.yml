@@ -24,6 +24,9 @@ jobs:
           mkdir -p external
           git clone --depth 1 --recurse-submodules --shallow-submodules --branch v3.6.2 https://github.com/Mbed-TLS/mbedtls.git external/mbedtls
           git clone --depth 1 --branch v1.3.1 https://github.com/madler/zlib.git external/zlib
+          git clone --depth 1 https://github.com/nothings/stb.git external/stb
+          git clone --depth 1 https://github.com/nlohmann/json.git external/json
+          git clone --depth 1 https://github.com/mackron/dr_libs.git external/dr_libs
 
       - name: Install build tools
         run: sudo apt update && sudo apt install -y ninja-build ccache
