@@ -18,7 +18,11 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 1
-          submodules: recursive
+
+      - name: Fetch external dependencies for PS2
+        run: |
+          mkdir -p external
+          git clone --depth 1 --branch v3.6.2 https://github.com/Mbed-TLS/mbedtls.git external/mbedtls
 
       - name: Install build tools
         run: sudo apt update && sudo apt install -y ninja-build ccache
