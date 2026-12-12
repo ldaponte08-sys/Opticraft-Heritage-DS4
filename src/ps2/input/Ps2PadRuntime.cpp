@@ -1,6 +1,7 @@
 #ifdef PS2_PLATFORM
 
 #include "platform/Log.h"
+#include "ps2/input/Ps2Ds4Usb.h"
 #include "ps2/input/Ps2PadRuntime.h"
 #include "ps2/input/Ps2PadState.h"
 #include "ps2/system/Ps2Iop.h"
@@ -54,7 +55,8 @@ static void calibrate(int port, PortState& p, const padButtonStatus& pad) {
     p.centerRX = (unsigned char)(p.sumRX / p.samples);
     p.centerRY = (unsigned char)(p.sumRY / p.samples);
     p.calibrated = true;
-    MC_LOG_INFO("input", "[PS2] pad%d calibrated: L=%u,%u R=%u,%u (%d samples)\n", port,
+    MC_LOG_INFO("input", "[PS2] pad%d calibrated: L=%u,%u R=%u,%u (%d samples)
+", port,
            (unsigned)p.centerLX, (unsigned)p.centerLY,
            (unsigned)p.centerRX, (unsigned)p.centerRY, p.samples);
 }
@@ -97,7 +99,8 @@ static bool openPort(int port) {
             analog = padInfoMode(port, 0, PAD_MODECURID, 0) == PAD_TYPE_DUALSHOCK;
             if (!analog) DelayThread(50000);
         }
-        MC_LOG_ERROR("input", "[PS2] analog %s\n", analog ? "ENABLED" : "FAILED");
+        MC_LOG_ERROR("input", "[PS2] analog %s
+", analog ? "ENABLED" : "FAILED");
     }
     return true;
 }
@@ -105,8 +108,10 @@ static bool openPort(int port) {
 static void initThread(void*) {
     Ps2Iop::ensureRomModule(Ps2Iop::RomModule::Pad);
     if (padInit(0) == 1 && openPort(0)) s_ready = true;
-    else MC_LOG_ERROR("input", "[PS2] pad init failed\n");
-    if (openPort(1)) MC_LOG_INFO("input", "[PS2] pad port 1 open\n");
+    else MC_LOG_ERROR("input", "[PS2] pad init failed
+");
+    if (openPort(1)) MC_LOG_INFO("input", "[PS2] pad port 1 open
+");
     s_initDone = true;
     ExitThread();
 }
@@ -121,24 +126,35 @@ static void disconnect(int port) {
 
 static void pollPort(int port) {
     PortState& p = s_ports[port];
-    if (!p.open || (port == 0 && !s_ready)) {
-        if (++p.badReads >= 5) { p.badReads = 0; disconnect(port); }
-        return;
-    }
-    int state = padGetState(port, 0);
-    if (state == PAD_STATE_DISCONN || state == PAD_STATE_ERROR) {
-        if (++p.badReads >= 5) { p.badReads = 0; disconnect(port); }
-        return;
-    }
-    if (port == 1 && !p.analogTried && state == PAD_STATE_STABLE) {
-        padSetMainMode(port, 0, PAD_MMODE_DUALSHOCK, PAD_MMODE_LOCK);
-        p.analogTried = true;
-    }
     padButtonStatus pad = {};
-    if (!padRead(port, 0, &pad) || pad.mode == 0 || pad.btns == 0x0000) {
+    bool validRead = false;
+
+    // 1. Intentar leer el mando físico de PS2 primero
+    if (p.open && (port != 0 || s_ready)) {
+        int state = padGetState(port, 0);
+        if (state != PAD_STATE_DISCONN && state != PAD_STATE_ERROR) {
+            if (port == 1 && !p.analogTried && state == PAD_STATE_STABLE) {
+                padSetMainMode(port, 0, PAD_MMODE_DUALSHOCK, PAD_MMODE_LOCK);
+                p.analogTried = true;
+            }
+            if (padRead(port, 0, &pad) && pad.mode != 0 && pad.btns != 0x0000) {
+                validRead = true;
+            }
+        }
+    }
+
+    // 2. Si no hay mando físico en este puerto, intentar leer el DS4 USB réplica
+    if (!validRead) {
+        if (Ps2Ds4Usb::readPad(port, &pad) && pad.mode != 0 && pad.btns != 0x0000) {
+            validRead = true;
+        }
+    }
+
+    if (!validRead) {
         if (++p.badReads >= 5) { p.badReads = 0; disconnect(port); }
         return;
     }
+
     p.badReads = 0;
     calibrate(port, p, pad);
     const u16 held = (u16)(0xFFFF ^ pad.btns);
@@ -160,6 +176,7 @@ static void pollPort(int port) {
 namespace Ps2PadRuntime {
 
 void initialize() {
+    Ps2Ds4Usb::initialize();
     ee_thread_t th = {};
     th.func = (void*)initThread;
     th.stack = s_initStack;
@@ -167,8 +184,10 @@ void initialize() {
     th.gp_reg = &_gp;
     th.initial_priority = 100;
     int tid = CreateThread(&th);
-    if (tid >= 0) { StartThread(tid, NULL); MC_LOG_INFO("input", "[PS2] pad init thread %d\n", tid); }
-    else MC_LOG_ERROR("input", "[PS2] CreateThread failed: %d\n", tid);
+    if (tid >= 0) { StartThread(tid, NULL); MC_LOG_INFO("input", "[PS2] pad init thread %d
+", tid); }
+    else MC_LOG_ERROR("input", "[PS2] CreateThread failed: %d
+", tid);
 }
 
 bool waitUntilReady() {
@@ -176,7 +195,8 @@ bool waitUntilReady() {
         if (s_initDone) return true;
         DelayThread(1000);
     }
-    MC_LOG_INFO("input", "[PS2] pad init timeout\n");
+    MC_LOG_INFO("input", "[PS2] pad init timeout
+");
     return false;
 }
 
