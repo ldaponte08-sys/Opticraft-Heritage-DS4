@@ -5,6 +5,7 @@
 #include <sysclib.h>
 #include <thbase.h>
 #include "ds34usb.h"
+#include "sys_utils.h"
 
 IRX_ID("ds34usb_opticraft", 1, 0);
 
