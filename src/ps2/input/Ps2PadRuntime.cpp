@@ -5,13 +5,14 @@
 #ifdef PS2_PLATFORM
 #include <kernel.h>
 #include <libpad.h>
-#include <cstdint>
 #include <cstring>
+#include <cstdint>
 
 namespace {
 
 static char g_pad_buf[2][256] __attribute__((aligned(64)));
-static int g_init_done = 0;
+static volatile int g_init_done = 0;
+static bool g_thread_started = false;
 
 struct PortState {
     bool open = false;
@@ -45,6 +46,7 @@ static int waitReady(int port, int maxTries)
 
 static void calibrate(int port, PortState &p, const padButtonStatus &b)
 {
+    (void)port;
     if (p.calibrated) {
         return;
     }
@@ -64,6 +66,7 @@ static void calibrate(int port, PortState &p, const padButtonStatus &b)
 
 static void calibrateRaw(int port, PortState &p, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry)
 {
+    (void)port;
     if (p.calibrated) {
         return;
     }
@@ -87,10 +90,13 @@ static float normalizeAxis(uint8_t val, uint8_t center)
     if (diff > -12 && diff < 12) {
         return 0.0f;
     }
-    float norm = (float)diff / 127.0f;
-    if (norm < -1.0f) norm = -1.0f;
-    if (norm > 1.0f) norm = 1.0f;
-    return norm;
+    if (diff > 0) {
+        float denom = (float)(255 - (int)center);
+        return (denom > 1.0f) ? ((float)diff / denom) : 0.0f;
+    } else {
+        float denom = (float)center;
+        return (denom > 1.0f) ? ((float)diff / denom) : 0.0f;
+    }
 }
 
 static bool openPort(int port)
@@ -139,10 +145,11 @@ static void pollPort(int port)
                 physConnected = true;
                 calibrate(port, p, buttons);
                 uint16_t mask = (uint16_t)(0xFFFF ^ buttons.btns);
-                float lx = normalizeAxis(buttons.ljoy_h, p.centerLX);
-                float ly = normalizeAxis(buttons.ljoy_v, p.centerLY);
-                float rx = normalizeAxis(buttons.rjoy_h, p.centerRX);
-                float ry = normalizeAxis(buttons.rjoy_v, p.centerRY);
+                bool hasAnalog = (buttons.mode >> 4) == 0x07;
+                float lx = hasAnalog ? normalizeAxis(buttons.ljoy_h, p.centerLX) : 0.0f;
+                float ly = hasAnalog ? normalizeAxis(buttons.ljoy_v, p.centerLY) : 0.0f;
+                float rx = hasAnalog ? normalizeAxis(buttons.rjoy_h, p.centerRX) : 0.0f;
+                float ry = hasAnalog ? normalizeAxis(buttons.rjoy_v, p.centerRY) : 0.0f;
                 ps2PadUpdateSnapshot(port, true, lx, ly, rx, ry, mask, 0, 0);
                 return;
             }
@@ -150,7 +157,7 @@ static void pollPort(int port)
     }
 
     if (!physConnected && port == 0) {
-        unsigned char ds4[18];
+        uint8_t ds4[18];
         if (Ps2Ds4Usb::poll(0, ds4)) {
             uint16_t rawBtns = (uint16_t)ds4[0] | ((uint16_t)ds4[1] << 8);
             uint16_t mask = (uint16_t)(0xFFFF ^ rawBtns);
@@ -174,13 +181,12 @@ static void pollPort(int port)
     ps2PadUpdateSnapshot(port, false, 0.0f, 0.0f, 0.0f, 0.0f, 0, 0, 0);
 }
 
-} // namespace
-
-void Ps2PadRuntime::init()
+static void startInitThread()
 {
-    if (g_init_done) {
+    if (g_thread_started) {
         return;
     }
+    g_thread_started = true;
 
     static char stack[8192] __attribute__((aligned(16)));
     ee_thread_t t;
@@ -195,32 +201,38 @@ void Ps2PadRuntime::init()
     if (tid >= 0) {
         StartThread(tid, NULL);
     }
-
-    for (int i = 0; i < 30 && !g_init_done; i++) {
-        nopdelay();
-    }
 }
 
-void Ps2PadRuntime::waitUntilReady()
+} // namespace
+
+namespace Ps2PadRuntime {
+
+bool waitUntilReady()
 {
-    for (int i = 0; i < 500000 && !g_init_done; i++) {
+    startInitThread();
+    for (int i = 0; i < 60 && !g_init_done; i++) {
         nopdelay();
     }
+    return g_init_done != 0;
 }
 
-void Ps2PadRuntime::poll()
+void poll()
 {
     if (!g_init_done) {
+        startInitThread();
         return;
     }
     pollPort(0);
     pollPort(1);
 }
 
+} // namespace Ps2PadRuntime
+
 #else
 
-void Ps2PadRuntime::init() {}
-void Ps2PadRuntime::waitUntilReady() {}
-void Ps2PadRuntime::poll() {}
+namespace Ps2PadRuntime {
+bool waitUntilReady() { return true; }
+void poll() {}
+} // namespace Ps2PadRuntime
 
 #endif
