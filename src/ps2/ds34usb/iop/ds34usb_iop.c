@@ -1,3 +1,4 @@
+#include <loadcore.h>
 #include <tamtypes.h>
 #include <stdio.h>
 #include <sifrpc.h>
