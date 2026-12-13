@@ -180,7 +180,7 @@ static void pollPort(int port) {
 
     if (p.open && (port != 0 || s_ready)) {
         int state = padGetState(port, 0);
-        if (state != PAD_STATE_DISCONN && state != PAD_STATE_ERROR) {
+        if (state == PAD_STATE_STABLE) {
             if (port == 1 && !p.analogTried && state == PAD_STATE_STABLE) {
                 padSetMainMode(port, 0, PAD_MMODE_DUALSHOCK, PAD_MMODE_LOCK);
                 p.analogTried = true;
