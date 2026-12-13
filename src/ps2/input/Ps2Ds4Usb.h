@@ -1,7 +1,8 @@
-#pragma once
+﻿#pragma once
 
 #include <cstdint>
 
 namespace Ps2Ds4Usb {
-    bool poll(int port, uint8_t out18[18]);
+    void initialize();
+    bool poll(int port, uint8_t outReport[18]);
 }
