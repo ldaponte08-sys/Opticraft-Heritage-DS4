@@ -1,81 +1,100 @@
-#include "ps2/input/Ps2Ds4Usb.h"
-#include "ps2/system/Ps2IrxLoader.h"
+#include "Ps2Ds4Usb.h"
 
+#ifdef PS2_PLATFORM
+
+#include <cstring>
 #include <kernel.h>
 #include <sifrpc.h>
-#include <cstring>
+#include "system/Ps2IrxLoader.h"
 
 namespace {
 
-constexpr unsigned int kDs34UsbIrxId = 0xD53405B;
-constexpr int kCmdGetData = 0x01;
-constexpr int kCmdGetStatus = 0x02;
-constexpr int kStatusRunning = 0x08;
+constexpr unsigned int DS34USB_BIND_RPC_ID = 0x18E3878F;
+constexpr int DS34USB_GET_DATA = 1;
 
-SifRpcClientData_t g_client;
-bool g_irx_loaded = false;
-bool g_rpc_bound = false;
-unsigned char g_rpc_buf[64] __attribute__((aligned(64)));
+SifRpcClientData_t g_rpcClient alignas(64);
+unsigned char g_rpcBuffer[64] alignas(64);
+bool g_rpcBound = false;
+bool g_initAttempted = false;
+int g_pollCounter = 0;
 
-bool ensureBound()
+void busyWaitTicks(int loops)
 {
-    if (!g_irx_loaded) {
-        int id = Ps2IrxLoader::load("irx/ds34usb.irx", "host:ds34usb.irx");
-        if (id < 0) {
-            return false;
-        }
-        g_irx_loaded = true;
+    for (int i = 0; i < loops; ++i) {
+        nopdelay();
+    }
+}
+
+void tryLazyInit()
+{
+    if (g_initAttempted) {
+        return;
+    }
+    // Esperar ~120 frames (~2 segundos) para asegurar que Ps2UsbInput ya cargo usbd.irx
+    if (++g_pollCounter < 120) {
+        return;
+    }
+    g_initAttempted = true;
+
+    int modId = Ps2IrxLoader::load("irx/ds34usb.irx", "host:ds34usb.irx");
+    if (modId < 0) {
+        return;
     }
 
-    if (!g_rpc_bound) {
-        std::memset(&g_client, 0, sizeof(g_client));
-        if (SifBindRpc(&g_client, kDs34UsbIrxId, 0) < 0 || g_client.server == nullptr) {
-            return false;
+    std::memset(&g_rpcClient, 0, sizeof(g_rpcClient));
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        if (SifBindRpc(&g_rpcClient, DS34USB_BIND_RPC_ID, 0) >= 0 && g_rpcClient.server != nullptr) {
+            g_rpcBound = true;
+            break;
         }
-        g_rpc_bound = true;
+        busyWaitTicks(50000);
     }
-
-    return true;
 }
 
 } // namespace
 
 namespace Ps2Ds4Usb {
 
-bool poll(int port, uint8_t out18[18])
+void initialize()
 {
-    if (port != 0 || out18 == nullptr) {
+    // Inicializacion diferida segura en poll() para no bloquear el arranque ni chocar con usbd.irx
+}
+
+bool poll(int port, uint8_t outReport[18])
+{
+    if (port != 0 || outReport == nullptr) {
         return false;
     }
 
-    if (!ensureBound()) {
+    if (!g_rpcBound) {
+        tryLazyInit();
+        if (!g_rpcBound) {
+            return false;
+        }
+    }
+
+    std::memset(g_rpcBuffer, 0, sizeof(g_rpcBuffer));
+    g_rpcBuffer[0] = 0;
+
+    if (SifCallRpc(&g_rpcClient, DS34USB_GET_DATA, 0, g_rpcBuffer, 4, g_rpcBuffer, 20, nullptr, nullptr) < 0) {
         return false;
     }
 
-    std::memset(g_rpc_buf, 0, sizeof(g_rpc_buf));
-    reinterpret_cast<int *>(g_rpc_buf)[0] = port;
-
-    if (SifCallRpc(&g_client, kCmdGetStatus, 0, g_rpc_buf, 16, g_rpc_buf, 16, nullptr, nullptr) < 0) {
-        g_rpc_bound = false;
+    if (g_rpcBuffer[0] == 0) {
         return false;
     }
 
-    int status = reinterpret_cast<int *>(g_rpc_buf)[0];
-    if ((status & kStatusRunning) == 0) {
-        return false;
-    }
-
-    std::memset(g_rpc_buf, 0, sizeof(g_rpc_buf));
-    reinterpret_cast<int *>(g_rpc_buf)[0] = port;
-    reinterpret_cast<int *>(g_rpc_buf)[1] = 18;
-
-    if (SifCallRpc(&g_client, kCmdGetData, 0, g_rpc_buf, 16, g_rpc_buf, 32, nullptr, nullptr) < 0) {
-        g_rpc_bound = false;
-        return false;
-    }
-
-    std::memcpy(out18, &g_rpc_buf[4], 18);
+    std::memcpy(outReport, &g_rpcBuffer[1], 18);
     return true;
 }
 
 } // namespace Ps2Ds4Usb
+
+#else
+
+namespace Ps2Ds4Usb {
+void initialize() {}
+bool poll(int, uint8_t[18]) { return false; }
+} // namespace Ps2Ds4Usb
+
+#endif
