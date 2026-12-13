@@ -12,7 +12,7 @@ namespace {
 
 static char g_pad_buf[2][256] __attribute__((aligned(64)));
 static volatile int g_init_done = 0;
-static bool g_thread_started = false;
+static bool g_init_started = false;
 
 struct PortState {
     bool open = false;
@@ -44,9 +44,8 @@ static int waitReady(int port, int maxTries)
     return (tries < maxTries) ? state : -1;
 }
 
-static void calibrate(int port, PortState &p, const padButtonStatus &b)
+static void calibrate(PortState &p, const padButtonStatus &b)
 {
-    (void)port;
     if (p.calibrated) {
         return;
     }
@@ -64,9 +63,8 @@ static void calibrate(int port, PortState &p, const padButtonStatus &b)
     }
 }
 
-static void calibrateRaw(int port, PortState &p, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry)
+static void calibrateRaw(PortState &p, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry)
 {
-    (void)port;
     if (p.calibrated) {
         return;
     }
@@ -90,13 +88,10 @@ static float normalizeAxis(uint8_t val, uint8_t center)
     if (diff > -12 && diff < 12) {
         return 0.0f;
     }
-    if (diff > 0) {
-        float denom = (float)(255 - (int)center);
-        return (denom > 1.0f) ? ((float)diff / denom) : 0.0f;
-    } else {
-        float denom = (float)center;
-        return (denom > 1.0f) ? ((float)diff / denom) : 0.0f;
-    }
+    float v = (float)diff / 127.0f;
+    if (v < -1.0f) v = -1.0f;
+    if (v > 1.0f) v = 1.0f;
+    return v;
 }
 
 static bool openPort(int port)
@@ -143,7 +138,7 @@ static void pollPort(int port)
             int ret = padRead(port, 0, &buttons);
             if (ret != 0) {
                 physConnected = true;
-                calibrate(port, p, buttons);
+                calibrate(p, buttons);
                 uint16_t mask = (uint16_t)(0xFFFF ^ buttons.btns);
                 bool hasAnalog = (buttons.mode >> 4) == 0x07;
                 float lx = hasAnalog ? normalizeAxis(buttons.ljoy_h, p.centerLX) : 0.0f;
@@ -157,20 +152,20 @@ static void pollPort(int port)
     }
 
     if (!physConnected && port == 0) {
-        uint8_t ds4[18];
+        unsigned char ds4[18];
         if (Ps2Ds4Usb::poll(0, ds4)) {
             uint16_t rawBtns = (uint16_t)ds4[0] | ((uint16_t)ds4[1] << 8);
             uint16_t mask = (uint16_t)(0xFFFF ^ rawBtns);
-            uint8_t rxRaw = ds4[2];
-            uint8_t ryRaw = ds4[3];
-            uint8_t lxRaw = ds4[4];
-            uint8_t lyRaw = ds4[5];
-            calibrateRaw(0, p, lxRaw, lyRaw, rxRaw, ryRaw);
-            float lx = normalizeAxis(lxRaw, p.centerLX);
-            float ly = normalizeAxis(lyRaw, p.centerLY);
-            float rx = normalizeAxis(rxRaw, p.centerRX);
-            float ry = normalizeAxis(ryRaw, p.centerRY);
-            ps2PadUpdateSnapshot(0, true, lx, ly, rx, ry, mask, 0, 0);
+            uint8_t rx = ds4[2];
+            uint8_t ry = ds4[3];
+            uint8_t lx = ds4[4];
+            uint8_t ly = ds4[5];
+            calibrateRaw(p, lx, ly, rx, ry);
+            float flx = normalizeAxis(lx, p.centerLX);
+            float fly = normalizeAxis(ly, p.centerLY);
+            float frx = normalizeAxis(rx, p.centerRX);
+            float fry = normalizeAxis(ry, p.centerRY);
+            ps2PadUpdateSnapshot(0, true, flx, fly, frx, fry, mask, 0, 0);
             return;
         }
     }
@@ -181,12 +176,16 @@ static void pollPort(int port)
     ps2PadUpdateSnapshot(port, false, 0.0f, 0.0f, 0.0f, 0.0f, 0, 0, 0);
 }
 
-static void startInitThread()
+} // namespace
+
+namespace Ps2PadRuntime {
+
+void initialize()
 {
-    if (g_thread_started) {
+    if (g_init_started) {
         return;
     }
-    g_thread_started = true;
+    g_init_started = true;
 
     static char stack[8192] __attribute__((aligned(16)));
     ee_thread_t t;
@@ -203,15 +202,15 @@ static void startInitThread()
     }
 }
 
-} // namespace
-
-namespace Ps2PadRuntime {
-
 bool waitUntilReady()
 {
-    startInitThread();
-    for (int i = 0; i < 60 && !g_init_done; i++) {
-        nopdelay();
+    if (!g_init_started) {
+        initialize();
+    }
+    for (int i = 0; i < 40 && !g_init_done; i++) {
+        for (int w = 0; w < 200000; w++) {
+            nopdelay();
+        }
     }
     return g_init_done != 0;
 }
@@ -219,7 +218,6 @@ bool waitUntilReady()
 void poll()
 {
     if (!g_init_done) {
-        startInitThread();
         return;
     }
     pollPort(0);
@@ -231,6 +229,7 @@ void poll()
 #else
 
 namespace Ps2PadRuntime {
+void initialize() {}
 bool waitUntilReady() { return true; }
 void poll() {}
 } // namespace Ps2PadRuntime
