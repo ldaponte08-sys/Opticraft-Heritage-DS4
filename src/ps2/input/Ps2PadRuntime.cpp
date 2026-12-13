@@ -70,7 +70,7 @@ namespace {
                 }
                 struct padButtonStatus buttons;
                 if (padRead(port, 0, &buttons) != 0) {
-                    uint16_t mask = (uint16_t)(0xFFFF  buttons.btns);
+                    uint16_t mask = (uint16_t)(~buttons.btns);
                     calibrateRaw(port, p, buttons.ljoy_h, buttons.ljoy_v, buttons.rjoy_h, buttons.rjoy_v);
                     float lx = normalizeAxis(buttons.ljoy_h, p.centerLX);
                     float ly = normalizeAxis(buttons.ljoy_v, p.centerLY);
@@ -86,7 +86,7 @@ namespace {
             uint8_t ds4[18];
             if (Ps2Ds4Usb::poll(0, ds4)) {
                 uint16_t rawBtns = (uint16_t)ds4[0] | ((uint16_t)ds4[1] << 8);
-                uint16_t mask = (uint16_t)(0xFFFF  rawBtns);
+                uint16_t mask = (uint16_t)(~rawBtns);
                 uint8_t rx = ds4[2];
                 uint8_t ry = ds4[3];
                 uint8_t lx = ds4[4];
