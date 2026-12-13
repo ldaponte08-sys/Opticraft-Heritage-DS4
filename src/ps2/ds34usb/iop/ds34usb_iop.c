@@ -35,7 +35,7 @@ static void *rpc_handler(int cmd, void *buf, int size)
         u8 pad_data[18];
         mips_memset(pad_data, 0, sizeof(pad_data));
         int len = ds34usb_get_data(pad_data, 18, port);
-        if (len > 0) {
+        if (st & DS34USB_STATE_RUNNING) {
             mips_memcpy(last_pad_data, pad_data, 18);
         }
         if (st & DS34USB_STATE_RUNNING) {
