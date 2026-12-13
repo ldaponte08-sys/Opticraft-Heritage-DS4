@@ -30,6 +30,7 @@ static void *rpc_handler(int fno, void *buffer, int length)
     switch (fno) {
         case CMD_INIT:
             ret[0] = ds34usb_init((u8)args[0], (u8)args[1]);
+    ds34usb_set_mode(1, 1, 0);
             break;
         case CMD_GET_STATUS:
             ret[0] = ds34usb_get_status((int)args[0]);
