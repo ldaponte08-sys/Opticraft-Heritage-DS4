@@ -701,6 +701,7 @@ void initThread(void*)
     while (!Ps2Assets::initComplete())
         DelayThread(50 * 1000);
 
+    loadHidDriver("irx/ds34usb.irx", "host:ds34usb.irx");
     const int kbdIrx = loadHidDriver("irx/ps2kbd.irx", "host:ps2kbd.irx");
     const int mouseIrx = loadHidDriver("irx/ps2mouse.irx", "host:ps2mouse.irx");
 
