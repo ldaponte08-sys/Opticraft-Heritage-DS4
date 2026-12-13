@@ -703,8 +703,9 @@ void initThread(void*)
 
     const int kbdIrx = loadHidDriver("irx/ps2kbd.irx", "host:ps2kbd.irx");
     const int mouseIrx = loadHidDriver("irx/ps2mouse.irx", "host:ps2mouse.irx");
+    FILE* f0 = fopen("mass0:/MCBETA/ds34_log.txt", "w"); if (!f0) f0 = fopen("mass:/MCBETA/ds34_log.txt", "w"); if (f0) { fprintf(f0, "1_BEFORE_DS4 kbd=%d mouse=%d\n", kbdIrx, mouseIrx); fclose(f0); }
     const int ds4Irx = loadHidDriver("irx/ds34usb.irx", "host:ds34usb.irx");
-    FILE* f = fopen("mass:/MCBETA/ds34_log.txt", "w"); if (f) { fprintf(f, "kbd=%d mouse=%d ds4=%d\n", kbdIrx, mouseIrx, ds4Irx); fclose(f); }
+    FILE* f = fopen("mass0:/MCBETA/ds34_log.txt", "a"); if (!f) f = fopen("mass:/MCBETA/ds34_log.txt", "a"); if (f) { fprintf(f, "kbd=%d mouse=%d ds4=%d\n", kbdIrx, mouseIrx, ds4Irx); fclose(f); }
 
     // Binding only ever runs after the driver module reported a successful
     // load, so its RPC server exists and libkbd/libmouse cannot spin waiting
