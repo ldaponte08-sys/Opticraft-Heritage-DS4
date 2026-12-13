@@ -17,6 +17,7 @@ static SifRpcDataQueue_t qd;
 static SifRpcServerData_t sd;
 static u32 rpc_buf[32] __attribute__((aligned(64)));
 static volatile int g_init_ret = -99;
+static u8 last_pad_data[18] = {0xFF, 0xFF, 128, 128, 128, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
 static void *rpc_handler(int cmd, void *buf, int size)
 {
@@ -34,8 +35,15 @@ static void *rpc_handler(int cmd, void *buf, int size)
         u8 pad_data[18];
         mips_memset(pad_data, 0, sizeof(pad_data));
         int len = ds34usb_get_data(pad_data, 18, port);
-        ret[0] = len;
-        mips_memcpy(&ret[1], pad_data, 18);
+        if (len > 0) {
+            mips_memcpy(last_pad_data, pad_data, 18);
+        }
+        if (st & DS34USB_STATE_RUNNING) {
+            ret[0] = 18;
+            mips_memcpy(&ret[1], last_pad_data, 18);
+        } else {
+            ret[0] = 0;
+        }
         ret[6] = (u32)st;
         ret[7] = (u32)g_init_ret;
     } else if (cmd == CMD_SET_MODE) {
