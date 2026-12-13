@@ -40,7 +40,10 @@ static u8 s_initStack[8192] __attribute__((aligned(16)));
 static SifRpcClientData_t s_ds4Client __attribute__((aligned(64)));
 static u8 s_ds4RpcBuf[64] __attribute__((aligned(64)));
 static bool s_ds4Bound = false;
-static int s_ds4LogFrames = 0;
+static bool s_ds4BtnLogged = false;
+static u8 s_lastDs4[18] = {0xFF, 0xFF, 128, 128, 128, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+static bool s_hasLastDs4 = false;
+static int s_ds4PollDivider = 0;
 
 static bool axisCanCalibrate(unsigned char v) { return v >= 96 && v <= 160; }
 
@@ -121,6 +124,12 @@ static bool readDs4Usb(u8 outReport[18]) {
         }
     }
 
+    s_ds4PollDivider++;
+    if (s_hasLastDs4 && (s_ds4PollDivider % 2) != 0) {
+        memcpy(outReport, s_lastDs4, 18);
+        return true;
+    }
+
     int padIdx = 0;
     memcpy(s_ds4RpcBuf, &padIdx, sizeof(int));
     if (SifCallRpc(&s_ds4Client, DS34USB_RPC_GET_DATA, 0, s_ds4RpcBuf, sizeof(int), s_ds4RpcBuf, 32, NULL, NULL) < 0) {
@@ -128,20 +137,20 @@ static bool readDs4Usb(u8 outReport[18]) {
     }
 
     int len = 0;
-    int st = 0;
     memcpy(&len, s_ds4RpcBuf, sizeof(int));
-    memcpy(&st, s_ds4RpcBuf + 24, sizeof(int));
-
     if (len >= 18) {
-        memcpy(outReport, s_ds4RpcBuf + 4, 18);
-        s_ds4LogFrames++;
-        if (s_ds4LogFrames == 1 || s_ds4LogFrames == 300) {
+        memcpy(s_lastDs4, s_ds4RpcBuf + 4, 18);
+        s_hasLastDs4 = true;
+        memcpy(outReport, s_lastDs4, 18);
+
+        if (!s_ds4BtnLogged && (outReport[0] != 0xFF || outReport[1] != 0xFF)) {
             FILE* f = fopen("mass0:/ds34_log.txt", "a");
             if (f) {
-                fprintf(f, "FRAME=%d st=%d RAW=%02X %02X %02X %02X %02X %02X\n",
-                        s_ds4LogFrames, st, outReport[0], outReport[1], outReport[2], outReport[3], outReport[4], outReport[5]);
+                fprintf(f, "BTN_CHANGE RAW=%02X %02X %02X %02X %02X %02X\n",
+                        outReport[0], outReport[1], outReport[2], outReport[3], outReport[4], outReport[5]);
                 fclose(f);
             }
+            s_ds4BtnLogged = true;
         }
         return true;
     }
@@ -166,32 +175,8 @@ static void disconnect(int port) {
 
 static void pollPort(int port) {
     PortState& p = s_ports[port];
-
-    if (port == 0) {
-        u8 ds4[18] = {};
-        if (readDs4Usb(ds4)) {
-            p.badReads = 0;
-            const u16 rawBtns = (u16)ds4[0] | ((u16)ds4[1] << 8);
-            const u16 held = (u16)(~rawBtns);
-            const u16 pressed = held & ~p.previousButtons;
-            const u16 released = p.previousButtons & ~held;
-            p.previousButtons = held;
-            const u8 rxRaw = ds4[2];
-            const u8 ryRaw = ds4[3];
-            const u8 lxRaw = ds4[4];
-            const u8 lyRaw = ds4[5];
-            calibrateRaw(p, lxRaw, lyRaw, rxRaw, ryRaw);
-            float lx = 0, ly = 0, rx = 0, ry = 0;
-            if (p.calibrated) {
-                lx = normalize(lxRaw, p.centerLX);
-                ly = normalize(lyRaw, p.centerLY);
-                rx = normalize(rxRaw, p.centerRX);
-                ry = normalize(ryRaw, p.centerRY);
-            }
-            ps2PadUpdateSnapshot(0, true, lx, ly, rx, ry, held, pressed, released);
-            return;
-        }
-    }
+    u8 ds4[18] = {};
+    bool ds4HasData = (port == 0) ? readDs4Usb(ds4) : false;
 
     if (p.open && (port != 0 || s_ready)) {
         int state = padGetState(port, 0);
@@ -219,6 +204,29 @@ static void pollPort(int port) {
                 return;
             }
         }
+    }
+
+    if (ds4HasData) {
+        p.badReads = 0;
+        const u16 rawBtns = (u16)ds4[0] | ((u16)ds4[1] << 8);
+        const u16 held = (u16)(~rawBtns);
+        const u16 pressed = held & ~p.previousButtons;
+        const u16 released = p.previousButtons & ~held;
+        p.previousButtons = held;
+        const u8 rxRaw = ds4[2];
+        const u8 ryRaw = ds4[3];
+        const u8 lxRaw = ds4[4];
+        const u8 lyRaw = ds4[5];
+        calibrateRaw(p, lxRaw, lyRaw, rxRaw, ryRaw);
+        float lx = 0, ly = 0, rx = 0, ry = 0;
+        if (p.calibrated) {
+            lx = normalize(lxRaw, p.centerLX);
+            ly = normalize(lyRaw, p.centerLY);
+            rx = normalize(rxRaw, p.centerRX);
+            ry = normalize(ryRaw, p.centerRY);
+        }
+        ps2PadUpdateSnapshot(0, true, lx, ly, rx, ry, held, pressed, released);
+        return;
     }
 
     if (++p.badReads >= 5) {
