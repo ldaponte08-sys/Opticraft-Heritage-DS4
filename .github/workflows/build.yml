@@ -18,16 +18,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 1
-
-      - name: Fetch external dependencies for PS2
-        run: |
-          mkdir -p external
-          git clone --depth 1 --recurse-submodules --shallow-submodules --branch v3.6.2 https://github.com/Mbed-TLS/mbedtls.git external/mbedtls
-          git clone --depth 1 --branch v1.3.1 https://github.com/madler/zlib.git external/zlib
-          git clone --depth 1 https://github.com/nothings/stb.git external/stb
-          git clone --depth 1 https://github.com/nlohmann/json.git external/json
-          git clone --depth 1 https://github.com/mackron/dr_libs.git external/dr_libs
-          git clone --depth 1 https://github.com/mackron/miniaudio.git external/miniaudio
+          submodules: recursive
 
       - name: Install build tools
         run: sudo apt update && sudo apt install -y ninja-build ccache
@@ -62,17 +53,23 @@ jobs:
           echo "/usr/local/ps2dev/ps2sdk/bin" >> "$GITHUB_PATH"
           echo "/usr/local/ps2dev/bin" >> "$GITHUB_PATH"
 
+      - name: Fetch external dependencies for PS2
+        run: |
+          rm -rf external/mbedtls external/zlib external/stb external/json external/dr_libs external/miniaudio
+          mkdir -p external
+          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/Mbed-TLS/mbedtls.git external/mbedtls
+          git clone --depth 1 --branch v1.3.1 https://github.com/madler/zlib.git external/zlib
+          git clone --depth 1 https://github.com/nothings/stb.git external/stb
+          git clone --depth 1 https://github.com/nlohmann/json.git external/json
+          git clone --depth 1 https://github.com/mackron/dr_libs.git external/dr_libs
+          git clone --depth 1 https://github.com/mackron/miniaudio.git external/miniaudio
+
       - name: Build custom ds34usb.irx
         run: |
           make -C src/ps2/ds34usb/iop
-          mkdir -p bin/ps2/usb/MCBETA/data/irx
-          cp src/ps2/ds34usb/iop/ds34usb.irx bin/ps2/usb/MCBETA/data/irx/ds34usb.irx
-
-      - name: Move IOP sources out of EE glob before CMake
-        run: |
-          mkdir -p iop_src
-          mv src/ps2/ds34usb/iop/* iop_src/
-          rm -rf src/ps2/ds34usb
+          mkdir -p /tmp/iop_build
+          cp src/ps2/ds34usb/iop/ds34usb.irx /tmp/iop_build/ds34usb.irx
+          rm -rf src/ps2/ds34usb/iop
 
       - name: Configure
         run: >
@@ -83,6 +80,7 @@ jobs:
           -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
           -DPLATFORM=PS2
           -DPS2_ENABLE_SOUND=ON
+          -DPS2_ENABLE_NETWORK=OFF
           -DPS2_ENABLE_PERSPECTIVE_TEXTURES=ON
           -DPS2_RENDER_STATS=OFF
           -DPS2_ENABLE_VU1_TERRAIN=ON
@@ -93,10 +91,11 @@ jobs:
 
       - name: Package
         run: |
-          mkdir -p dist
+          mkdir -p dist/irx
           cp bin/ps2/usb/MCBETA/OptiCraft.elf dist/OptiCraft-ps2.elf
-          cp iop_src/ds34usb.irx dist/ds34usb.irx
-          tar -C dist -czf OptiCraft-ps2.tar.gz OptiCraft-ps2.elf ds34usb.irx
+          cp /tmp/iop_build/ds34usb.irx dist/irx/ds34usb.irx
+          cp bin/ps2/usb/MCBETA/data/irx/*.irx dist/irx/
+          tar -C dist -czf OptiCraft-ps2.tar.gz OptiCraft-ps2.elf irx
 
       - uses: actions/upload-artifact@v7
         with:
