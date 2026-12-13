@@ -69,7 +69,7 @@ int _start(int argc, char *argv[])
     iop_thread_t th;
     th.attr = TH_C;
     th.thread = rpc_thread;
-    th.priority = 30;
+    th.priority = 64;
     th.stacksize = 0x1000;
     th.option = 0;
 
