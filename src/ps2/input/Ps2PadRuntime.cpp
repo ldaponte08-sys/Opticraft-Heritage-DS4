@@ -170,13 +170,13 @@ static void pollPort(int port) {
                     rx = normalize(pad.rjoy_h, p.centerRX);
                     ry = normalize(pad.rjoy_v, p.centerRY);
                 }
-                ps2PadUpdateSnapshot(port, true, lx, ly, rx, ry, held, pressed, released);
+                ps2PadUpdateSnapshot(port, true, lx, ly, rx, ry, held, pressed, released); return;
                 ds2Active = true;
             }
         }
     }
 
-    if (ds2Active) return;
+    
 
     if (port == 0) {
         u8 ds4[18] = {};

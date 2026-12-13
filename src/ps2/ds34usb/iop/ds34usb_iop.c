@@ -62,7 +62,8 @@ static void *rpc_handler(int fno, void *buffer, int length)
 static void rpc_thread(void *arg)
 {
     sceSifInitRpc(0);
-    sceSifSetRpcQueue(&qd, GetThreadId());
+    sceSifInitRpc(0);
+    SifSetRpcQueue(&qd, GetThreadId());
     sceSifRegisterRpc(&sd, DS34USB_RPC_ID, rpc_handler, rpc_buf, NULL, NULL, &qd);
     sceSifRpcLoop(&qd);
 }
