@@ -28,7 +28,7 @@ static void *rpc_handler(int cmd, void *buf, int size)
     if (cmd == CMD_GET_DATA) {
         int port = (int)args[0];
         int st = ds34usb_get_status(port);
-        if (!(st & DS34USB_STATE_RUNNING)) {
+        static int mode_set = 0; if (!mode_set && (st & DS34USB_STATE_RUNNING)) { ds34usb_set_mode(1, 1, port); mode_set = 1; } if (0) {
             ds34usb_set_mode(1, 1, port);
             st = ds34usb_get_status(port);
         }
