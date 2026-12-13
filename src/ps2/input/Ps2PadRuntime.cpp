@@ -110,7 +110,7 @@ static bool readDs4Usb(u8 outReport[18]) {
     if (!s_ds4Bound) {
         memset(&s_ds4Client, 0, sizeof(s_ds4Client));
         if (SifBindRpc(&s_ds4Client, DS34USB_IRX_RPC_ID, 0) >= 0 && s_ds4Client.server != NULL) {
-            s_ds4Bound = true;
+            s_ds4Bound = true; FILE* f = fopen("mass:/MCBETA/ds34_log.txt", "a"); if (f) { fprintf(f, "RPC BOUND OK\n"); fclose(f); }
         }
         if (!s_ds4Bound) return false;
     }

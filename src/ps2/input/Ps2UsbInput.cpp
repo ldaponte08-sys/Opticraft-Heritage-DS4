@@ -701,9 +701,10 @@ void initThread(void*)
     while (!Ps2Assets::initComplete())
         DelayThread(50 * 1000);
 
-    loadHidDriver("irx/ds34usb.irx", "host:ds34usb.irx");
     const int kbdIrx = loadHidDriver("irx/ps2kbd.irx", "host:ps2kbd.irx");
     const int mouseIrx = loadHidDriver("irx/ps2mouse.irx", "host:ps2mouse.irx");
+    const int ds4Irx = loadHidDriver("irx/ds34usb.irx", "host:ds34usb.irx");
+    FILE* f = fopen("mass:/MCBETA/ds34_log.txt", "w"); if (f) { fprintf(f, "kbd=%d mouse=%d ds4=%d\n", kbdIrx, mouseIrx, ds4Irx); fclose(f); }
 
     // Binding only ever runs after the driver module reported a successful
     // load, so its RPC server exists and libkbd/libmouse cannot spin waiting
