@@ -1,49 +1,49 @@
 #include "Ps2PadRuntime.h"
 #include "Ps2PadState.h"
 #include "Ps2Ds4Usb.h"
-#include <libpad.h>
+
+#ifdef PS2_PLATFORM
 #include <kernel.h>
+#include <libpad.h>
 #include <cstdint>
 #include <cstring>
 
 namespace {
+    static char padBuf[2][256] __attribute__((aligned(64)));
+
     struct PortState {
-        bool open = false;
+        bool opened = false;
+        bool analogRequested = false;
         bool calibrated = false;
         int calCount = 0;
-        int calSumLX = 0;
-        int calSumLY = 0;
-        int calSumRX = 0;
-        int calSumRY = 0;
+        int calSumLX = 0, calSumLY = 0, calSumRX = 0, calSumRY = 0;
         uint8_t centerLX = 128;
         uint8_t centerLY = 128;
         uint8_t centerRX = 128;
         uint8_t centerRY = 128;
     };
 
-    char g_padBuf[2][256] __attribute__((aligned(64)));
     PortState g_ports[2];
-    bool g_padInited = false;
-    bool g_ready = false;
+    bool g_initialized = false;
 
-    float normalizeAxis(uint8_t raw, uint8_t center)
-    {
-        int diff = (int)raw - (int)center;
-        if (diff > -12 && diff < 12) return 0.0f;
-        float val = (float)diff / 127.0f;
-        if (val < -1.0f) val = -1.0f;
-        if (val > 1.0f) val = 1.0f;
-        return val;
+    float normalizeAxis(uint8_t val, uint8_t center) {
+        int diff = (int)val - (int)center;
+        if (diff > -14 && diff < 14) return 0.0f;
+        float norm = (diff > 0)
+            ? (float)(diff - 14) / (float)(255 - center - 14)
+            : (float)(diff + 14) / (float)(center - 14);
+        if (norm > 1.0f) norm = 1.0f;
+        if (norm < -1.0f) norm = -1.0f;
+        return norm;
     }
 
-    void calibrateRaw(int port, PortState &p, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry)
-    {
+    void calibrateRaw(int port, PortState &p, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry) {
         if (p.calibrated) return;
         p.calSumLX += lx;
         p.calSumLY += ly;
         p.calSumRX += rx;
         p.calSumRY += ry;
-        ++p.calCount;
+        p.calCount++;
         if (p.calCount >= 8) {
             p.centerLX = (uint8_t)(p.calSumLX / p.calCount);
             p.centerLY = (uint8_t)(p.calSumLY / p.calCount);
@@ -53,32 +53,24 @@ namespace {
         }
     }
 
-    bool openPort(int port)
-    {
-        if (g_ports[port].open) return true;
-        if (padPortOpen(port, 0, g_padBuf[port]) == 0) return false;
-        g_ports[port].open = true;
-
-        for (int i = 0; i < 40; ++i) {
-            int st = padGetState(port, 0);
-            if (st == PAD_STATE_STABLE || st == PAD_STATE_FINDCTP1) {
-                padSetMainMode(port, 0, PAD_MMODE_DUALSHOCK, PAD_MMODE_LOCK);
-                break;
-            }
-            nopdelay();
-        }
-        return true;
-    }
-
-    void pollPort(int port)
-    {
+    void pollPort(int port) {
         PortState &p = g_ports[port];
-        if (p.open) {
+        if (!p.opened) {
+            if (padPortOpen(port, 0, padBuf[port]) > 0) {
+                p.opened = true;
+            }
+        }
+
+        if (p.opened) {
             int state = padGetState(port, 0);
             if (state == PAD_STATE_STABLE || state == PAD_STATE_FINDCTP1) {
-                padButtonStatus buttons;
+                if (!p.analogRequested) {
+                    padSetMainMode(port, 0, PAD_MMODE_DUALSHOCK, PAD_MMODE_LOCK);
+                    p.analogRequested = true;
+                }
+                struct padButtonStatus buttons;
                 if (padRead(port, 0, &buttons) != 0) {
-                    uint16_t mask = (uint16_t)(0xFFFF ^ buttons.btns);
+                    uint16_t mask = (uint16_t)(0xFFFF  buttons.btns);
                     calibrateRaw(port, p, buttons.ljoy_h, buttons.ljoy_v, buttons.rjoy_h, buttons.rjoy_v);
                     float lx = normalizeAxis(buttons.ljoy_h, p.centerLX);
                     float ly = normalizeAxis(buttons.ljoy_v, p.centerLY);
@@ -94,7 +86,7 @@ namespace {
             uint8_t ds4[18];
             if (Ps2Ds4Usb::poll(0, ds4)) {
                 uint16_t rawBtns = (uint16_t)ds4[0] | ((uint16_t)ds4[1] << 8);
-                uint16_t mask = (uint16_t)(0xFFFF ^ rawBtns);
+                uint16_t mask = (uint16_t)(0xFFFF  rawBtns);
                 uint8_t rx = ds4[2];
                 uint8_t ry = ds4[3];
                 uint8_t lx = ds4[4];
@@ -115,28 +107,30 @@ namespace {
 
 namespace Ps2PadRuntime {
 
-void initialize()
-{
-    if (g_padInited) return;
-    g_padInited = true;
+void initialize() {
+    if (g_initialized) return;
     padInit(0);
-    openPort(0);
-    openPort(1);
     Ps2Ds4Usb::initialize();
-    g_ready = true;
+    g_initialized = true;
 }
 
-bool waitUntilReady()
-{
-    if (!g_padInited) initialize();
-    return g_ready;
+bool waitUntilReady() {
+    if (!g_initialized) initialize();
+    return true;
 }
 
-void poll()
-{
-    if (!g_padInited) initialize();
+void poll() {
+    if (!g_initialized) initialize();
     pollPort(0);
     pollPort(1);
 }
 
 } // namespace Ps2PadRuntime
+
+#else
+namespace Ps2PadRuntime {
+void initialize() {}
+bool waitUntilReady() { return true; }
+void poll() {}
+}
+#endif
