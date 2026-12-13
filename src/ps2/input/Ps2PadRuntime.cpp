@@ -110,10 +110,10 @@ static bool openPort(int port) {
 
 static bool readDs4Usb(u8 outReport[18]) {
     if (!s_ds4Bound) {
-        if (!s_ds4BindStarted) {
+        static int s_retryTimer = 0;
+        if (s_ds4Client.server == NULL && (++s_retryTimer % 30) == 1) {
             memset(&s_ds4Client, 0, sizeof(s_ds4Client));
             SifBindRpc(&s_ds4Client, DS34USB_IRX_RPC_ID, 0);
-            s_ds4BindStarted = true;
         }
         if (s_ds4Client.server != NULL) {
             s_ds4Bound = true;
