@@ -1,3 +1,4 @@
+static volatile int usb_busy[2] = {0, 0};
 #include "types.h"
 #include "loadcore.h"
 #include "stdio.h"
