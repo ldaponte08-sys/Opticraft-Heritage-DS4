@@ -9,7 +9,6 @@
 #include <kernel.h>
 #include <libpad.h>
 #include <sifrpc.h>
-#include <stdio.h>
 #include <string.h>
 #include <tamtypes.h>
 
@@ -40,6 +39,12 @@ static u8 s_initStack[8192] __attribute__((aligned(16)));
 static SifRpcClientData_t s_ds4Client __attribute__((aligned(64)));
 static u8 s_ds4RpcBuf[64] __attribute__((aligned(64)));
 static bool s_ds4Bound = false;
+
+static bool axisCanCalibrate(unsigned char v) { return v >= 96 && v <= 160; }
+
+static void resetCalibration(PortState& p) {
+    p.calibrated = false;
+    p.centerLX = p.centerLY = p.centerRX = p.centerRY = 128;
     p.samples = 0;
     p.sumLX = p.sumLY = p.sumRX = p.sumRY = 0;
 }
@@ -60,7 +65,7 @@ static void calibrateRaw(PortState& p, unsigned char lx, unsigned char ly, unsig
 
 static float normalize(unsigned char value, unsigned char center) {
     int c = (int)value - (int)center;
-    if (c > -10 c > -12 && c < 12c > -12 && c < 12 c < 10) return 0.0f;
+    if (c > -10 && c < 10) return 0.0f;
     if (c < -127) c = -127;
     if (c > 127) c = 127;
     return (float)c / 127.0f;
@@ -99,7 +104,6 @@ static bool openPort(int port) {
     }
     return true;
 }
-
 static bool readDs4Usb(u8 outReport[18]) {
     if (!s_ds4Bound) {
         static int s_retryTimer = 0;
@@ -114,7 +118,6 @@ static bool readDs4Usb(u8 outReport[18]) {
         }
     }
 
-
     int padIdx = 0;
     memcpy(s_ds4RpcBuf, &padIdx, sizeof(int));
     if (SifCallRpc(&s_ds4Client, DS34USB_RPC_GET_DATA, 0, s_ds4RpcBuf, sizeof(int), s_ds4RpcBuf, 32, NULL, NULL) < 0) {
@@ -124,10 +127,8 @@ static bool readDs4Usb(u8 outReport[18]) {
     int len = 0;
     memcpy(&len, s_ds4RpcBuf, sizeof(int));
     if (len >= 18) {
-        memcpy(s_lastDs4, s_ds4RpcBuf + 4, 18);
-        s_hasLastDs4 = true;
-        memcpy(outReport, s_lastDs4, 18);
-
+        memcpy(outReport, s_ds4RpcBuf + 4, 18);
+        return true;
     }
     return false;
 }
@@ -156,7 +157,7 @@ static void pollPort(int port) {
     if (p.open && (port != 0 || s_ready)) {
         int state = padGetState(port, 0);
         if (state == PAD_STATE_STABLE) {
-            if (port == 1 && !p.analogTried && state == PAD_STATE_STABLE) {
+            if (port == 1 && !p.analogTried) {
                 padSetMainMode(port, 0, PAD_MMODE_DUALSHOCK, PAD_MMODE_LOCK);
                 p.analogTried = true;
             }
