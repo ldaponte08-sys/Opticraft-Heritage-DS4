@@ -23,7 +23,7 @@ static void poll_thread(void *arg)
 {
     int mode_set = 0;
     u8 pad_data[18];
-    DelayThread(2500000);
+    DelayThread(250000);
     while (1) {
         int st = ds34usb_get_status(0);
         g_status = st;
