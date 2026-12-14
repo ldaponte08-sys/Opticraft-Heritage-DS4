@@ -208,7 +208,7 @@ static void pollPort(int port) {
 
     if (ds4HasData) {
         p.badReads = 0;
-        const u16 rawBtns = ((u16)ds4[0] << 8) | (u16)ds4[1];
+        const u16 rawBtns = ((u16)ds4[1] << 8) | (u16)ds4[0];
         const u16 held = (u16)(~rawBtns);
         const u16 pressed = held & ~p.previousButtons;
         const u16 released = p.previousButtons & ~held;
