@@ -240,7 +240,6 @@ static void usb_release(int pad)
     SignalSema(ds34pad[pad].sema);
 }
 
-static volatile int usb_busy[2] = {0, 0};
 static int usb_resulCode = 1;
 
 static void usb_data_cb(int resultCode, int bytes, void *arg)
