@@ -249,7 +249,16 @@ static void usb_data_cb(int resultCode, int bytes, void *arg)
     if (!resultCode && bytes > 0) {
         readReport(usb_buf, pad);
     }
-    if (pad >= 0 && pad < 2) usb_busy[pad] = 0;
+    if (pad >= 0 && pad < 2 && (ds34pad[pad].status & DS34USB_STATE_RUNNING) && ds34pad[pad].interruptEndp >= 0) {
+        int reqSize = (ds34pad[pad].type == DS4) ? DS4_EP_MAX_PKT : MAX_BUFFER_SIZE;
+        if (UsbInterruptTransfer(ds34pad[pad].interruptEndp, usb_buf, reqSize, usb_data_cb, (void *)pad) == USB_RC_OK) {
+            usb_busy[pad] = 1;
+        } else {
+            usb_busy[pad] = 0;
+        }
+    } else if (pad >= 0 && pad < 2) {
+        usb_busy[pad] = 0;
+    }
     SignalSema(ds34pad[pad].sema);
 }
 
