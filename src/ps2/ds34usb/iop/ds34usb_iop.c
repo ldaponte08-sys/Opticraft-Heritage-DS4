@@ -16,28 +16,37 @@
 static SifRpcDataQueue_t qd;
 static SifRpcServerData_t sd;
 static u32 rpc_buf[32] __attribute__((aligned(64)));
-static volatile int g_init_ret = -99;
+static volatile int g_status = 0;
 static u8 last_pad_data[18] = {0xFF, 0xFF, 128, 128, 128, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+
+static void poll_thread(void *arg)
+{
+    int mode_set = 0;
+    u8 pad_data[18];
+    while (1) {
+        int st = ds34usb_get_status(0);
+        g_status = st;
+        if (!mode_set && (st & DS34USB_STATE_RUNNING)) {
+            ds34usb_set_mode(1, 1, 0);
+            mode_set = 1;
+        }
+        if (st & DS34USB_STATE_RUNNING) {
+            ds34usb_get_data(pad_data, 18, 0);
+            mips_memcpy(last_pad_data, pad_data, 18);
+        } else {
+            mode_set = 0;
+        }
+        DelayThread(1000);
+    }
+}
 
 static void *rpc_handler(int cmd, void *buf, int size)
 {
     u32 *args = (u32 *)buf;
     static u32 ret[16] __attribute__((aligned(64)));
-    mips_memset(ret, 0, sizeof(ret));
 
     if (cmd == CMD_GET_DATA) {
-        int port = (int)args[0];
-        int st = ds34usb_get_status(port);
-        static int mode_set = 0; if (!mode_set && (st & DS34USB_STATE_RUNNING)) { ds34usb_set_mode(1, 1, port); mode_set = 1; } if (0) {
-            ds34usb_set_mode(1, 1, port);
-            st = ds34usb_get_status(port);
-        }
-        u8 pad_data[18];
-        mips_memset(pad_data, 0, sizeof(pad_data));
-        int len = ds34usb_get_data(pad_data, 18, port);
-        if (st & DS34USB_STATE_RUNNING) {
-            mips_memcpy(last_pad_data, pad_data, 18);
-        }
+        int st = g_status;
         if (st & DS34USB_STATE_RUNNING) {
             ret[0] = 18;
             mips_memcpy(&ret[1], last_pad_data, 18);
@@ -45,7 +54,6 @@ static void *rpc_handler(int cmd, void *buf, int size)
             ret[0] = 0;
         }
         ret[6] = (u32)st;
-        ret[7] = (u32)g_init_ret;
     } else if (cmd == CMD_SET_MODE) {
         ds34usb_set_mode((int)args[0], (int)args[1], (int)args[2]);
         ret[0] = 1;
@@ -69,7 +77,7 @@ int _start(int argc, char *argv[])
     iop_thread_t th;
     th.attr = TH_C;
     th.thread = rpc_thread;
-    th.priority = 64;
+    th.priority = 62;
     th.stacksize = 0x1000;
     th.option = 0;
 
@@ -78,7 +86,19 @@ int _start(int argc, char *argv[])
         StartThread(tid, NULL);
     }
 
-    g_init_ret = ds34usb_init(1, 0);
+    iop_thread_t pth;
+    pth.attr = TH_C;
+    pth.thread = poll_thread;
+    pth.priority = 66;
+    pth.stacksize = 0x1000;
+    pth.option = 0;
+
+    int ptid = CreateThread(&pth);
+    if (ptid >= 0) {
+        StartThread(ptid, NULL);
+    }
+
+    ds34usb_init(1, 0);
     ds34usb_set_mode(1, 1, 0);
 
     return MODULE_RESIDENT_END;

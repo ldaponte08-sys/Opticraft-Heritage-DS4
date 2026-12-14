@@ -18,7 +18,7 @@
 
 namespace {
 
-static const int CENTER_SAMPLES = 16;
+static const int CENTER_SAMPLES = 2;
 
 struct PortState {
     u8 buffer[256] __attribute__((aligned(64)));
@@ -40,16 +40,6 @@ static u8 s_initStack[8192] __attribute__((aligned(16)));
 static SifRpcClientData_t s_ds4Client __attribute__((aligned(64)));
 static u8 s_ds4RpcBuf[64] __attribute__((aligned(64)));
 static bool s_ds4Bound = false;
-static bool s_ds4BtnLogged = false;
-static u8 s_lastDs4[18] = {0xFF, 0xFF, 128, 128, 128, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-static bool s_hasLastDs4 = false;
-static int s_ds4PollDivider = 0;
-
-static bool axisCanCalibrate(unsigned char v) { return v >= 96 && v <= 160; }
-
-static void resetCalibration(PortState& p) {
-    p.calibrated = false;
-    p.centerLX = p.centerLY = p.centerRX = p.centerRY = 128;
     p.samples = 0;
     p.sumLX = p.sumLY = p.sumRX = p.sumRY = 0;
 }
@@ -70,7 +60,7 @@ static void calibrateRaw(PortState& p, unsigned char lx, unsigned char ly, unsig
 
 static float normalize(unsigned char value, unsigned char center) {
     int c = (int)value - (int)center;
-    if (c > -12 && c < 12) return 0.0f;
+    if (c > -10 c > -12 && c < 12c > -12 && c < 12 c < 10) return 0.0f;
     if (c < -127) c = -127;
     if (c > 127) c = 127;
     return (float)c / 127.0f;
@@ -113,7 +103,7 @@ static bool openPort(int port) {
 static bool readDs4Usb(u8 outReport[18]) {
     if (!s_ds4Bound) {
         static int s_retryTimer = 0;
-        if (s_ds4Client.server == NULL && (++s_retryTimer % 30) == 1) {
+        if (s_ds4Client.server == NULL && (++s_retryTimer % 15) == 1) {
             memset(&s_ds4Client, 0, sizeof(s_ds4Client));
             SifBindRpc(&s_ds4Client, DS34USB_IRX_RPC_ID, 0);
         }
@@ -124,11 +114,6 @@ static bool readDs4Usb(u8 outReport[18]) {
         }
     }
 
-    s_ds4PollDivider++;
-    if (s_hasLastDs4 && (s_ds4PollDivider % 2) != 0) {
-        memcpy(outReport, s_lastDs4, 18);
-        return true;
-    }
 
     int padIdx = 0;
     memcpy(s_ds4RpcBuf, &padIdx, sizeof(int));
@@ -143,16 +128,6 @@ static bool readDs4Usb(u8 outReport[18]) {
         s_hasLastDs4 = true;
         memcpy(outReport, s_lastDs4, 18);
 
-        if (!s_ds4BtnLogged && (outReport[0] != 0xFF || outReport[1] != 0xFF)) {
-            FILE* f = fopen("mass0:/ds34_log.txt", "a");
-            if (f) {
-                fprintf(f, "BTN_CHANGE RAW=%02X %02X %02X %02X %02X %02X\n",
-                        outReport[0], outReport[1], outReport[2], outReport[3], outReport[4], outReport[5]);
-                fclose(f);
-            }
-            s_ds4BtnLogged = true;
-        }
-        return true;
     }
     return false;
 }

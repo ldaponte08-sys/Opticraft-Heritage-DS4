@@ -483,7 +483,7 @@ static void TransferWait(int sema)
 {
     iop_sys_clock_t cmd_timeout;
 
-    cmd_timeout.lo = 25000;
+    cmd_timeout.lo = 3000;
     cmd_timeout.hi = 0;
 
     if (SetAlarm(&cmd_timeout, timeout, (void *)sema) == 0) {
@@ -529,7 +529,7 @@ int ds34usb_get_data(u8 *dst, int size, int port)
             break;
         }
         drain_count++;
-    } while (ds34pad[port].type == DS4 && drain_count < 2);
+    } while (ds34pad[port].type == DS4 && drain_count < 32);
 
     mips_memcpy(dst, ds34pad[port].data, size);
     ret = ds34pad[port].analog_btn & 1;
