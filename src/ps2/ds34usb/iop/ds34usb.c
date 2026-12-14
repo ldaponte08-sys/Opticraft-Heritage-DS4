@@ -529,7 +529,7 @@ int ds34usb_get_data(u8 *dst, int size, int port)
             break;
         }
         drain_count++;
-    } while (ds34pad[port].type == DS4 && drain_count < 32);
+    } while (ds34pad[port].type == DS4 && drain_count < 8);
 
     mips_memcpy(dst, ds34pad[port].data, size);
     ret = ds34pad[port].analog_btn & 1;

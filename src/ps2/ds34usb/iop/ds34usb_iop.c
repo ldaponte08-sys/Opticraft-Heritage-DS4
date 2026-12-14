@@ -23,6 +23,7 @@ static void poll_thread(void *arg)
 {
     int mode_set = 0;
     u8 pad_data[18];
+    DelayThread(2500000);
     while (1) {
         int st = ds34usb_get_status(0);
         g_status = st;
@@ -36,7 +37,7 @@ static void poll_thread(void *arg)
         } else {
             mode_set = 0;
         }
-        DelayThread(1000);
+        DelayThread(16000);
     }
 }
 
@@ -89,7 +90,7 @@ int _start(int argc, char *argv[])
     iop_thread_t pth;
     pth.attr = TH_C;
     pth.thread = poll_thread;
-    pth.priority = 66;
+    pth.priority = 70;
     pth.stacksize = 0x1000;
     pth.option = 0;
 
